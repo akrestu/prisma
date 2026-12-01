@@ -35,13 +35,12 @@ p_date, p_shift, p_slot = H.production_hour(now_wib())
 goto = st.session_state.pop("hi_goto", None)   # after an upload: open the shift that was just saved
 if goto:
     st.session_state["hi_site"], st.session_state["hi_date"], st.session_state["hi_shift"] = goto
-a, b, c = st.columns([1.2, 1, 1])
+bar = st.container(border=True)                      # which shift + its status and approval, in one place
+a, b, c = bar.columns([1.2, 1, 1], vertical_alignment="bottom")
 site = a.selectbox("Site", sites, key="hi_site")
-date = b.date_input("Production date", p_date, key="hi_date",
+date = b.date_input("Production date", p_date, key="hi_date", format="DD/MM/YYYY",
                     help="The production day starts at 06:00; the night shift after midnight belongs to the date before")
 shift = c.segmented_control("Shift", list(H.SHIFTS), default=p_shift, key="hi_shift") or p_shift
-if (date, shift) == (p_date, p_shift):
-    st.caption(f"Current hour: **{H.slot_label(shift, p_slot)}** (WIB). Trips are counted per production hour.")
 
 with session_scope() as s:
     lf = repo.load_factors(s, site)
@@ -131,12 +130,14 @@ def from_grid(g: pd.DataFrame) -> pd.DataFrame:
 
 
 # ------------------------------------------------------------------ approval status of the shift
-with st.container(border=True):
+with bar:
+    st.divider()
     a, b = st.columns([4, 1.3], vertical_alignment="center")
-    icon = {SF.APPROVED: ":material/verified:", SF.SUBMITTED: ":material/hourglass_top:",
-            SF.REJECTED: ":material/undo:"}.get(flow.status, ":material/edit_note:")
-    a.markdown(f"{icon} **{flow.label if sh else 'Not entered yet'}** · closing "
-               f"{SF.closes_at(date).astimezone(WIB):%d %b %H:%M} WIB")
+    icon, color = {SF.APPROVED: (":material/verified:", "green"), SF.SUBMITTED: (":material/hourglass_top:", "blue"),
+                   SF.REJECTED: (":material/undo:", "red")}.get(flow.status, (":material/edit_note:", "gray"))
+    now_txt = (f" · current hour **{H.slot_label(shift, p_slot)}**" if (date, shift) == (p_date, p_shift) else "")
+    a.markdown(f":{color}-badge[{icon} {flow.label if sh else 'Not entered yet'}] · closing "
+               f"{SF.closes_at(date).astimezone(WIB):%d %b %H:%M} WIB{now_txt}")
     if review and flow.status in (SF.APPROVED, SF.REJECTED):
         a.caption(f"{'Approved' if flow.status == SF.APPROVED else 'Rejected'} by {review[0]} · "
                   f"{review[1].astimezone(WIB):%d %b %H:%M} WIB" + (f" — {review[2]}" if review[2] else ""))
@@ -262,31 +263,36 @@ def remark_box() -> None:
 
 # ------------------------------------------------------------------ web grid
 with t_web:
-    remark_box()
     base = rows if sh is not None else (prev if prev is not None and len(prev) else pd.DataFrame(columns=GRID))
-    if sh is None and prev is not None and len(prev):
-        st.caption("New shift: lines copied from the previous shift (no trips). Change or delete what differs.")
+    a, b = st.columns([1.2, 2], vertical_alignment="bottom")
+    coord = a.text_input("Shift boss", coord_now, key=f"hi_coord_{site}_{date}_{shift}",
+                         placeholder="Name of the shift boss", help="Shown in the header of the hourly TV screen")
+    if sh is not None:
+        b.caption(f":material/history: Last saved by {stamp}")
+    elif prev is not None and len(prev):
+        b.caption(":material/content_copy: New shift: lines copied from the previous shift (no trips). Change or "
+                  "delete what differs.")
     legacy = base[base["hauler"].isna() & base["hauler_model"].notna()] if len(base) and "hauler" in base else []
     if len(legacy):
         st.warning(f"{len(legacy)} line(s) come from the old format: one line per hauler **model**, without a "
                    "Hauler ID. Replace each with one line per truck (Hauler ID + its operator) so trips can be "
                    "counted per operator.")
-    elif sh is not None:
-        st.caption(f"Last saved by {stamp}.")
-    coord = st.text_input("Shift boss", coord_now, key=f"hi_coord_{site}_{date}_{shift}",
-                          help="Shown in the header of the hourly TV screen")
     ver = st.session_state.get("hi_ver", 0)
     if ops.empty:
-        st.caption("⚠ No operators for this site yet: add them in **Setup → Operators** to pick them by NRP.")
+        st.warning("No operators for this site yet: add them in **Setup → Operators** to pick them by NRP.",
+                   icon=":material/person_off:")
+    if not pit_names or not disp_names:
+        st.warning("No PIT or disposal for this site yet: an Admin or Site Manager adds them in "
+                   "**Setup → PIT & disposals**.", icon=":material/location_off:")
     cfg = {
         # not 'required': Streamlit holds a new row back until every required cell is filled, so the hauler model
         # could not fill in as soon as the Hauler ID is picked; empty cells are flagged by the check on save
-        "loader": st.column_config.SelectboxColumn("Excavator", options=loaders),
+        "loader": st.column_config.SelectboxColumn("Excavator", options=loaders, pinned=True),
         # required: a new line is held back until its operators are picked (the hauler model then fills on commit)
         "loader_nrp": st.column_config.SelectboxColumn("Operator", options=list(op_label.values()),
                                                        width="medium", required=True),
         "material": st.column_config.SelectboxColumn("Material", options=sorted(lf["material"].unique())),
-        "hauler": st.column_config.SelectboxColumn("Hauler ID", options=haulers),
+        "hauler": st.column_config.SelectboxColumn("Hauler ID", options=haulers, pinned=True),
         "hauler_model": st.column_config.TextColumn("Hauler model", disabled=True,
                                                     help="Filled from the unit population when the Hauler ID is "
                                                          "picked; not typed"),
@@ -309,81 +315,101 @@ with t_web:
         st.session_state[wkey] = to_grid(base).reset_index(drop=True)
     work = st.session_state[wkey]
     gkey = f"hi_grid_{site}_{date}_{shift}_{ver}_{st.session_state.get(f'{wkey}_n', 0)}"
+    # who first (pinned while scrolling), then trips per hour, then where: the columns used every hour come first
+    order = ["loader", "hauler", "loader_nrp", "hauler_nrp", "material", "hauler_model", *H.R, "pit", "disposal",
+             "distance_m", "dist_v"]
+    st.caption(":material/info: One row per hauler and disposal: when a hauler goes to a second disposal, or its "
+               "operator changes during the shift, add a second row for the same hauler. **Operator** and **Hauler "
+               "operator** are required. Scroll right for PIT, disposal and distances.")
     grid = st.data_editor(work, num_rows="dynamic", hide_index=True, width="stretch", column_config=cfg,
-                          key=gkey, height=min(600, 38 * (len(work) + 3) + 40), on_change=fill_model,
-                          args=(gkey, wkey))
+                          column_order=order, key=gkey, height=min(600, 38 * (len(work) + 3) + 40),
+                          on_change=fill_model, args=(gkey, wkey))
     res = H.resolve(from_grid(grid), lf, tg, units, ops, hourly_models=hmt,
                     locations=locs)
     res.problems.extend(missing_operators(grid))
-    st.caption("One row per hauler and disposal. When a hauler goes to a second disposal, or its operator "
-               "changes during the shift, add a second row for the same hauler.")
-    if not pit_names or not disp_names:
-        st.caption("⚠ No PIT or disposal for this site yet: an Admin or Site Manager adds them in "
-                   "**Setup → PIT & disposals**.")
 
     edits = st.session_state.get(gkey) or {}
     dirty = any(edits.get(k) for k in ("edited_rows", "added_rows", "deleted_rows")) \
-        or st.session_state.get(f"{wkey}_n", 0) > 0         or coord != coord_now or (sh is None and len(base) > 0)   # lines copied from the previous shift: not saved yet
-    if dirty:
-        st.warning("Unsaved changes. Changing the site, date or shift discards them: press **Save shift** first.")
-    if res.problems:
-        st.error(f"{len(res.problems)} problem(s) to fix before saving:\n\n"
-                 + "\n".join(f"- {p}" for p in res.problems))
-    for w in res.warnings:
-        st.warning(w)
-    if len(res.rows) and not res.problems:
-        long = H.to_long(res.rows.assign(site=site, date=date, shift=shift))
-        tot = long.groupby("material_group")["volume"].sum()
-        k = st.columns(5)
-        k[0].metric("OB (BCM)", fmt_num(tot.get("OB", 0)))
-        k[1].metric("Coal (t)", fmt_num(tot.get("CG", 0), 1))
-        k[2].metric("Trips", fmt_num(long["rit"].sum()))
-        k[3].metric("Fleets", res.rows["loader"].nunique())
-        k[4].metric("Haulers", res.rows["hauler"].nunique())
-    if flow.locked:
-        reason = st.text_input("Reason for the change (required)", key=f"hi_cr_reason_{site}_{date}_{shift}",
-                               placeholder="e.g. ritase WDT017 jam 09-10 salah ketik, hasil cek form")
-        if st.button("Send change request", type="primary", key="hi_cr", disabled=bool(res.problems),
-                     icon=":material/send:") and not res.problems:
+        or st.session_state.get(f"{wkey}_n", 0) > 0 or coord != coord_now \
+        or (sh is None and len(base) > 0)                  # lines copied from the previous shift: not saved yet
+    act = st.container(border=True)                      # totals, what blocks saving, and the save button together
+    with act:
+        if len(res.rows) and not res.problems:
+            long = H.to_long(res.rows.assign(site=site, date=date, shift=shift))
+            tot = long.groupby("material_group")["volume"].sum()
+            k = st.columns(5)
+            k[0].metric("OB (BCM)", fmt_num(tot.get("OB", 0)))
+            k[1].metric("Coal (t)", fmt_num(tot.get("CG", 0), 1))
+            k[2].metric("Trips", fmt_num(long["rit"].sum()))
+            k[3].metric("Fleets", res.rows["loader"].nunique())
+            k[4].metric("Haulers", res.rows["hauler"].nunique())
+        if res.problems:
+            st.error(f"**{len(res.problems)} problem(s) to fix before saving**", icon=":material/error:")
+            box = st.expander("Show the problems", expanded=True) if len(res.problems) > 6 else st.container()
+            box.markdown("\n".join(f"- {p}" for p in res.problems))
+        if res.warnings:
+            with st.expander(f":material/warning: {len(res.warnings)} warning(s) — saving is still possible"):
+                st.markdown("\n".join(f"- {w}" for w in res.warnings))
+        if dirty:
+            st.caption(":orange[:material/edit: Unsaved changes.] Changing the site, date or shift discards them.")
+        elif sh is not None:
+            st.caption(":green[:material/check_circle: All changes saved.]")
+    with act:
+        if flow.locked:
+            reason = st.text_input("Reason for the change (required)", key=f"hi_cr_reason_{site}_{date}_{shift}",
+                                   placeholder="e.g. ritase WDT017 jam 09-10 salah ketik, hasil cek form")
+            if st.button("Send change request", type="primary", key="hi_cr", disabled=bool(res.problems),
+                         icon=":material/send:") and not res.problems:
+                try:
+                    with st.spinner("Sending…"), session_scope() as s:
+                        repo.request_change(s, site, date, shift, coord, res.rows, reason, user.username)
+                        audit(s, user.username, "hourly_change_request", site,
+                              f"{date:%Y-%m-%d} {shift}: {len(res.rows)} lines — {reason.strip()}")
+                except ValueError as e:
+                    st.error(str(e))
+                else:
+                    refresh("hourly")
+                    st.session_state["hi_ver"] = ver + 1
+                    st.session_state["hi_msg"] = (f"Change request for {site} {date:%d %b} {shift} sent to the Site "
+                                                  "Manager; the shift keeps its current lines until it is approved.")
+                    st.rerun()
+        elif st.button("Save shift", type="primary", key="hi_save", disabled=bool(res.problems),
+                       icon=":material/save:", help="Fix the problems listed above first" if res.problems else None) \
+                and not res.problems:
             try:
-                with st.spinner("Sending…"), session_scope() as s:
-                    repo.request_change(s, site, date, shift, coord, res.rows, reason, user.username)
-                    audit(s, user.username, "hourly_change_request", site,
-                          f"{date:%Y-%m-%d} {shift}: {len(res.rows)} lines — {reason.strip()}")
-            except ValueError as e:
+                with st.spinner("Saving the shift…"), session_scope() as s:
+                    repo.save_hourly(s, site, date, shift, coord, res.rows, user.username, "web")
+                    audit(s, user.username, "hourly_save", site, f"{date:%Y-%m-%d} {shift}: {len(res.rows)} lines")
+            except ValueError as e:                            # locked meanwhile (approved, or closing passed)
                 st.error(str(e))
             else:
                 refresh("hourly")
                 st.session_state["hi_ver"] = ver + 1
-                st.session_state["hi_msg"] = (f"Change request for {site} {date:%d %b} {shift} sent to the Site "
-                                              "Manager; the shift keeps its current lines until it is approved.")
+                again = " Submit it again for approval." if flow.status in (SF.SUBMITTED, SF.REJECTED) else ""
+                st.session_state["hi_msg"] = f"{site} {date:%d %b} {shift} saved ({len(res.rows)} lines).{again}"
                 st.rerun()
-    elif st.button("Save shift", type="primary", key="hi_save", disabled=bool(res.problems)) and not res.problems:
-        try:
-            with st.spinner("Saving the shift…"), session_scope() as s:
-                repo.save_hourly(s, site, date, shift, coord, res.rows, user.username, "web")
-                audit(s, user.username, "hourly_save", site, f"{date:%Y-%m-%d} {shift}: {len(res.rows)} lines")
-        except ValueError as e:                            # locked meanwhile (approved, or closing passed)
-            st.error(str(e))
-        else:
-            refresh("hourly")
-            st.session_state["hi_ver"] = ver + 1
-            again = " Submit it again for approval." if flow.status in (SF.SUBMITTED, SF.REJECTED) else ""
-            st.session_state["hi_msg"] = f"{site} {date:%d %b} {shift} saved ({len(res.rows)} lines).{again}"
-            st.rerun()
+
+    remark_box()
+
 
 # ------------------------------------------------------------------ Excel template
 with t_xls:
-    st.markdown("For bulk entry or when the connection is poor: download the template for this site and shift, "
-                "fill in the trips in Excel, then upload it here. Uploading **replaces** the shift.")
+    st.caption("For bulk entry or when the connection is poor. Uploading **replaces** the lines of the shift in the "
+               "file. Every line needs its Operator and Hauler operator.")
     lines = rows if sh is not None else (prev if prev is not None else None)
-    st.download_button(f"Download template · {site} {date:%d %b} {shift}",
+    s1, s2 = st.columns(2, border=True)
+    s1.markdown("**1 · Download the template**")
+    s1.caption(f"For {site} · {date:%d %b %Y} · {shift}, with the current lines and the site's lists.")
+    s1.download_button(f"Download template · {site} {date:%d %b} {shift}",
                        lambda: H.build_template(site, date, shift, lf, tg, lines, coord_now, units, ops,
                                                 remarks if sh is not None else None, locs),
-                       file_name=H.file_name(site, date, shift), on_click="ignore",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    f = st.file_uploader("Filled template (.xlsx)", type=["xlsx"], key=f"hi_file_{st.session_state.get('hi_ver', 0)}",
-                         max_upload_size=10)
+                       file_name=H.file_name(site, date, shift), on_click="ignore", icon=":material/download:",
+                       width="stretch", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    s2.markdown("**2 · Upload the filled template**")
+    f = s2.file_uploader("Filled template (.xlsx)", type=["xlsx"], key=f"hi_file_{st.session_state.get('hi_ver', 0)}",
+                         max_upload_size=10, label_visibility="collapsed")
+    if f is not None:
+        st.markdown("**3 · Check and save**")
     if f is not None:
         try:
             with st.spinner(f"Reading {f.name}…"):
@@ -417,10 +443,14 @@ with t_xls:
         st.markdown(f"**{hf.site} · {hf.date:%d %b %Y} · {hf.shift}** · {len(rf.rows)} lines"
                     + (f" · {len(rm_f)} remark(s)" if len(rm_f) else "")
                     + (f" · coordinator {hf.coordinator}" if hf.coordinator else ""))
-        for p in rf.problems:
-            st.error(p)
-        for w in rf.warnings:
-            st.warning(w)
+        if rf.problems:
+            st.error(f"**{len(rf.problems)} problem(s): correct the file and upload it again**\n\n"
+                     + "\n".join(f"- {p}" for p in rf.problems), icon=":material/error:")
+        else:
+            st.success("The file passed the checks.", icon=":material/check_circle:")
+        if rf.warnings:
+            with st.expander(f":material/warning: {len(rf.warnings)} warning(s) — saving is still possible"):
+                st.markdown("\n".join(f"- {w}" for w in rf.warnings))
         ok = True
         if flow_f.locked:
             st.warning(f"This shift is locked ({flow_f.label}): the file is sent as a change request for the Site "
