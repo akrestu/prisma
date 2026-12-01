@@ -112,6 +112,20 @@ def fill_model(gkey: str, wkey: str) -> None:
     st.session_state[f"{wkey}_n"] = st.session_state.get(f"{wkey}_n", 0) + 1
 
 
+def missing_operators(df: pd.DataFrame) -> list[str]:
+    """Operator and Hauler operator are required on every line (web input and Excel upload)."""
+    def blank(v) -> bool:
+        return v is None or (not isinstance(v, str) and pd.isna(v)) or not str(v).strip()
+
+    out = []
+    for i, r in df.reset_index(drop=True).iterrows():
+        empty = [lbl for c, lbl in (("loader_nrp", "Operator"), ("hauler_nrp", "Hauler operator")) if blank(r.get(c))]
+        if empty:
+            who = next((str(v) for v in (r.get("hauler"), r.get("loader")) if not blank(v)), "new line")
+            out.append(f"Line {i + 1} ({who}): pick the {' and '.join(empty)}.")
+    return out
+
+
 def from_grid(g: pd.DataFrame) -> pd.DataFrame:
     return g.assign(remark_code=None, remark=None)     # remarks are entered per hour in their own table
 
@@ -300,12 +314,7 @@ with t_web:
                           args=(gkey, wkey))
     res = H.resolve(from_grid(grid), lf, tg, units, ops, hourly_models=hmt,
                     locations=locs)
-    for i, r in grid.reset_index(drop=True).iterrows():     # operators are required in the web input
-        empty = [lbl for c, lbl in (("loader_nrp", "Operator"), ("hauler_nrp", "Hauler operator"))
-                 if pd.isna(r.get(c)) or not str(r.get(c)).strip()]
-        if empty:
-            who = next((str(v) for v in (r.get("hauler"), r.get("loader")) if pd.notna(v)), "new line")
-            res.problems.append(f"Line {i + 1} ({who}): pick the {' and '.join(empty)}.")
+    res.problems.extend(missing_operators(grid))
     st.caption("One row per hauler and disposal. When a hauler goes to a second disposal, or its operator "
                "changes during the shift, add a second row for the same hauler.")
     if not pit_names or not disp_names:
@@ -404,6 +413,7 @@ with t_xls:
         rm_f, rm_problems = H.clean_remarks(hf.remarks, hf.shift, sorted(set(rf.rows["loader"].dropna()))
                                             if len(rf.rows) else None)
         rf.problems.extend(rm_problems)
+        rf.problems.extend(missing_operators(hf.rows))
         st.markdown(f"**{hf.site} · {hf.date:%d %b %Y} · {hf.shift}** · {len(rf.rows)} lines"
                     + (f" · {len(rm_f)} remark(s)" if len(rm_f) else "")
                     + (f" · coordinator {hf.coordinator}" if hf.coordinator else ""))
