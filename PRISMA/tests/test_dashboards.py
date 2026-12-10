@@ -390,7 +390,8 @@ def test_hourly_dashboard_interactive_tabs(world):
     at.selectbox(key="hp_site").set_value("WBK-BAU")
     at.run()
     assert not at.exception, [e.value for e in at.exception]
-    assert [t.label for t in at.tabs] == ["TV screen", "Pace", "Fleets", "Haulers & operators", "Month", "Lines"]
+    assert [t.label for t in at.tabs] == ["Per hour", "Per fleet", "Haulers & operators", "This month", "Entered lines",
+                                          "TV screen"]
     assert len(at.get("plotly_chart")) >= 4                     # pace, heatmap, fleet totals, operators (+ month)
 
 

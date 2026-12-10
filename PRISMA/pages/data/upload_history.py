@@ -11,7 +11,7 @@ from db.engine import session_scope
 user = require("upload_history")
 sites = sites_for(user)
 st.title("Upload history")
-st.caption("Every upload with its status, who sent it and who reviewed it.")
+st.caption("Every upload per site and month: its status, who sent it and who reviewed it. Newest first.")
 
 with session_scope() as s:
     df = repo.upload_sites(s, sites)
@@ -19,22 +19,32 @@ if df.empty:
     st.info("No uploads yet.")
     st.stop()
 
-c1, c2 = st.columns(2)
-site_f = c1.multiselect("Site", sorted(df["site"].unique()))
-status_f = c2.multiselect("Status", list(STATUS_BADGE))
+STATUS_TEXT = {"PENDING": "Waiting for approval", "PUBLISHED": "Published (in use)", "REJECTED": "Rejected",
+               "SUPERSEDED": "Replaced by a newer version"}
+df = df.assign(month_txt=pd.to_datetime(df["month"]).dt.strftime("%b %Y"))
+c1, c2, c3 = st.columns(3)
+site_f = c1.multiselect("Site", sorted(df["site"].unique()), placeholder="All sites")
+month_f = c2.multiselect("Month", list(dict.fromkeys(df.sort_values("month", ascending=False)["month_txt"])),
+                         placeholder="All months")
+status_f = c3.multiselect("Status", list(STATUS_BADGE), format_func=lambda x: STATUS_TEXT.get(x, x),
+                          placeholder="All statuses")
 v = df
 if site_f:
     v = v[v["site"].isin(site_f)]
+if month_f:
+    v = v[v["month_txt"].isin(month_f)]
 if status_f:
     v = v[v["status"].isin(status_f)]
+v = v.sort_values("uploaded_at", ascending=False)
 
 table = pd.DataFrame({
-    "ID": v["id"], "Upload": v["upload_id"], "File": v["filename"],
-    "Month": pd.to_datetime(v["month"]).dt.strftime("%Y-%m"), "Site": v["site"], "Status": v["status"],
-    "Auto": v["auto_approved"].map({True: "yes", False: ""}),
     "Uploaded": pd.to_datetime(v["uploaded_at"]).dt.tz_convert("Asia/Jakarta").dt.strftime("%d %b %Y %H:%M"),
-    "By": v["uploader"], "Comment": v["comment"],
-    "DQ critical": v["dq_summary"].map(lambda d: (d or {}).get("critical", 0)),
+    "Site": v["site"], "Month": v["month_txt"],
+    "Status": v["status"].map(lambda x: STATUS_TEXT.get(x, x)) + v["auto_approved"].map(
+        {True: " · auto-approved"}).fillna(""),
+    "By": v["uploader"], "File": v["filename"], "Comment": v["comment"],
+    "Critical data issues": v["dq_summary"].map(lambda d: (d or {}).get("critical", 0)),
+    "Upload #": v["upload_id"],
 })
 st.dataframe(table, hide_index=True, width="stretch")
 excel_download(table, "upload_history.xlsx")

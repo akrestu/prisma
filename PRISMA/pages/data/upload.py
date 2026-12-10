@@ -24,9 +24,8 @@ user = require("upload")
 sites = sites_for(user)
 can_import = user.role in (ADMIN, DATA_OFFICER)
 st.title(f"Upload {DATASET}")
-st.caption("Equipment events, hauler trips, coal weighbridge and fuel. Import one month or a whole year (split by "
-           "month), or correct a month in the Edit tab. Every import or edit becomes a new version per site × month "
-           "that a Site Manager approves; the previous version is kept.")
+st.caption("The monthly workbook: equipment events, hauler trips, coal weighbridge and fuel. Import it, check it, "
+           "submit it; each site's Site Manager approves it. The previous version is kept.")
 
 msg = st.session_state.pop("pe_msg", None)
 if msg:
@@ -95,9 +94,8 @@ with t_imp:
     if not can_import:
         st.info("Only Admins and Data Officers can import. You can download the template or export data.")
     else:
-        f = st.file_uploader(f"Choose a {DATASET} workbook (.xlsb or .xlsx, max {MAX_MB} MB): one month, or a whole "
-                             "year", type=["xlsb", "xlsx"], key="upload_file",
-                             max_upload_size=MAX_MB)
+        f = st.file_uploader(f"{DATASET} workbook", type=["xlsb", "xlsx"], key="upload_file", max_upload_size=MAX_MB,
+                             help=f".xlsb or .xlsx, up to {MAX_MB} MB: one month, or a whole year (split by month)")
         if f is None:
             stepper(0)
             st.session_state.pop("upload_preview", None)

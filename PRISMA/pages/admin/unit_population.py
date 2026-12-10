@@ -18,9 +18,8 @@ MAX_MB = 20
 user = require("unit_population")
 sites = [x for x in sites_for(user) if x != UNMAPPED]
 st.title(f"Upload {pop.DATASET}")
-st.caption("The master list of units and the site that owns each one. It changes rarely: upload a new version only "
-           "when a unit arrives, leaves, moves site or changes type/model. Each version applies from its effective "
-           "date, so older months keep the population that was valid then.")
+st.caption("The master list of units and their site. Upload a new version only when a unit arrives, leaves, moves "
+           "site or changes type or model; it applies from its effective date, older months keep theirs.")
 
 msg = st.session_state.pop("pop_msg", None)
 if msg:
@@ -64,7 +63,7 @@ t_imp, t_now, t_move, t_hist = st.tabs(["Import", "Current units",
 # ------------------------------------------------------------------ import
 with t_imp:
     c1, c2 = st.columns([2, 1])
-    f = c1.file_uploader(f"Choose a {pop.DATASET} workbook (.xlsx or .xlsb)", type=["xlsx", "xlsb"],
+    f = c1.file_uploader(f"{pop.DATASET} workbook", type=["xlsx", "xlsb"], help=".xlsx or .xlsb, from the template",
                          key=f"pop_file_{st.session_state.get('pop_ver', 0)}", max_upload_size=MAX_MB)
     with c2:
         st.download_button("Download template (.xlsx)",

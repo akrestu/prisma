@@ -6,6 +6,7 @@ import streamlit as st
 
 from core import dash
 from core import hourly as H
+from core import shift_flow as SF
 from core import theme as T
 from core.config import UNMAPPED, now_wib
 from core.ui import excel_download, fmt_num, require, sites_for
@@ -20,8 +21,7 @@ INK = T.INK   # target lines and neutral labels follow light/dark (Streamlit swa
 user = require("hourly")
 sites = [x for x in sites_for(user) if x != UNMAPPED]
 st.title("Hourly production")
-st.caption("Flash production per hour for any site and shift: the TV screen, plus charts per hour, fleet, "
-           "hauler and operator.")
+st.caption("How a shift is going, hour by hour: against target, per fleet, per hauler and operator.")
 if not sites:
     st.info("No site access.")
     st.stop()
@@ -35,20 +35,37 @@ group = d.segmented_control("Material", ["OB", "CG"], default="OB", key="hp_grou
                             format_func=lambda g: "Overburden" if g == "OB" else "Coal") or "OB"
 live = (date, shift) == (p_date, p_shift)
 now_slot = p_slot if live else 12
-st.caption(("Live: the shift running now. " if live else "")
-           + "Flash data entered per hour, not approved; the official month figures come from Production Data.")
 
 with session_scope() as s:
     month = date.replace(day=1)
     rows = repo.hourly_range(s, [site], month, date)
     remarks = repo.hourly_remarks(s, site, date, shift)
+    sh, _ = repo.hourly_shift(s, site, date, shift)
+    flow = SF.state(sh.status if sh else None, date, SF.now())
 cur = rows[(rows["date"] == date) & (rows["shift"] == shift)] if len(rows) else rows
 long = H.to_long(cur) if len(cur) else H.to_long(pd.DataFrame())
 lg = long[(long["material_group"] == group) & (long["slot"] <= now_slot)] if len(long) else long
 unit = UNIT[group]
 
-t_tv, t_pace, t_fleet, t_ops, t_month, t_lines = st.tabs(
-    ["TV screen", "Pace", "Fleets", "Haulers & operators", "Month", "Lines"])
+# the shift at a glance, above every tab: where it stands against target and whether it is approved yet
+icon, color = {SF.APPROVED: (":material/verified:", "green"), SF.SUBMITTED: (":material/hourglass_top:", "blue"),
+               SF.REJECTED: (":material/undo:", "red")}.get(flow.status, (":material/edit_note:", "gray"))
+st.markdown(f":{color}-badge[{icon} {flow.label if sh else 'Not entered yet'}]"
+            + (f" · live, hour **{H.slot_label(shift, p_slot)}**" if live else "")
+            + " · flash figures; the official month comes from Production Data")
+if len(lg):
+    fh = lg[lg["rit"] > 0].drop_duplicates(["slot", "loader"])
+    so_far, target = lg["volume"].sum(), fh["target_per_hour"].sum()
+    k = st.columns(5)
+    k[0].metric(f"{'Overburden' if group == 'OB' else 'Coal'} so far ({unit})", fmt_num(so_far))
+    k[1].metric(f"Target so far ({unit})", fmt_num(target) if target else "—")
+    k[2].metric("Pace", f"{so_far / target:.0%}" if target else "—", help="Volume against the target of the fleets "
+                "that worked each hour")
+    k[3].metric("Trips", fmt_num(lg["rit"].sum()))
+    k[4].metric("Fleets working", fmt_num(lg.loc[lg["rit"] > 0, "loader"].nunique()))
+
+t_pace, t_fleet, t_ops, t_month, t_lines, t_tv = st.tabs(
+    ["Per hour", "Per fleet", "Haulers & operators", "This month", "Entered lines", "TV screen"])
 
 with t_tv:
     theme = theme_picker(st, "hp_theme")
@@ -105,11 +122,6 @@ with t_pace:
                           yaxis2=dict(title="cumulative", overlaying="y", side="right", tickformat=",",
                                       showgrid=False), hovermode="x unified")
         dash.plot(fig, 420)
-        k = st.columns(4)
-        k[0].metric(f"Shift so far ({unit})", fmt_num(vol.sum()))
-        k[1].metric("Target so far", fmt_num(tgt.sum()))
-        k[2].metric("Pace", f"{vol.sum() / tgt.sum():.0%}" if tgt.sum() else "—")
-        k[3].metric("Trips", fmt_num(lg["rit"].sum()))
 
 # ------------------------------------------------------------------ fleets: heatmap + totals vs target
 with t_fleet:
@@ -252,9 +264,14 @@ with t_lines:
     else:
         show = cur.rename(columns=dict(zip(H.R, H.SLOTS[shift], strict=True)))
         cols = ["line", "loader", "loader_model", "operator", "hauler", "hauler_model", "hauler_operator", "material",
-                "muatan", "disposal", "pit", "distance_m", "dist_v", "target_per_hour", *H.SLOTS[shift]]
-        st.dataframe(show[cols], hide_index=True, width="stretch")
-        excel_download(show[cols], f"hourly_{site}_{date:%Y-%m-%d}_{shift}.xlsx", key="hp_dl")
+                "muatan", "pit", "disposal", "distance_m", "dist_v", "target_per_hour", *H.SLOTS[shift]]
+        names = {"line": "Line", "loader": "Excavator", "loader_model": "Excavator model", "operator": "Operator",
+                 "hauler": "Hauler", "hauler_model": "Hauler model", "hauler_operator": "Hauler operator",
+                 "material": "Material", "muatan": "Load per trip", "pit": "PIT", "disposal": "Disposal",
+                 "distance_m": "H distance (m)", "dist_v": "V distance (m)", "target_per_hour": "Target per hour"}
+        show = show[cols].rename(columns=names)
+        st.dataframe(show, hide_index=True, width="stretch")
+        excel_download(show, f"hourly_{site}_{date:%Y-%m-%d}_{shift}.xlsx", key="hp_dl")
     st.markdown("**Remarks per hour**")
     if remarks.empty:
         st.caption("No remarks for this shift.")
