@@ -46,7 +46,8 @@ CSS_TEMPLATE = """
 @font-face{font-family:'IBM Plex Sans';font-weight:600;src:url(/app/static/fonts/ibm-plex-sans-600.woff2) format('woff2')}
 @font-face{font-family:'IBM Plex Sans';font-weight:700;src:url(/app/static/fonts/ibm-plex-sans-700.woff2) format('woff2')}
 .hv{container-type:inline-size;background:%(BG)s;color:%(TEXT)s;font-family:%(F)s;font-variant-numeric:tabular-nums;
- box-sizing:border-box;padding:1.1cqw 1.6cqw;display:flex;flex-direction:column;gap:.8cqw;overflow:hidden}
+ box-sizing:border-box;padding:1.1cqw 1.6cqw;overflow:hidden;display:flex;flex-direction:column}
+.hv>.in{display:flex;flex-direction:column;gap:.8cqw;flex:1 1 0;min-height:0;transform-origin:0 0}.hv>.in>*{flex-shrink:0}
 .hv.preview{aspect-ratio:16/9;width:100%%;border-radius:4px}
 .hv.kiosk{width:min(100vw,177.78vh);height:min(100vh,56.25vw);margin:0 auto}
 .hv *{box-sizing:border-box;font-family:%(F)s;min-width:0}
@@ -90,7 +91,7 @@ CSS_TEMPLATE = """
 .ft td.l,.ft td.l *{font-family:%(F)s}.ft td.l{padding:.25cqw .35cqw}
 .ft td.l .u{font-family:%(M)s;font-size:1.05cqw;font-weight:700}.ft .u small{font-size:.72em;font-weight:400;color:%(MUTED)s;margin-left:.4cqw}
 .ft .op{font-size:.82cqw;color:%(MUTED)s;line-height:1.25}
-.ft td.hl,.ft td.ma{font-size:.72cqw;white-space:normal;line-height:1.3}.ft td.hl b{font-weight:700}
+.ft td.hl,.ft td.ma{font-size:.7cqw;white-space:normal;line-height:1.3}.ft td.hl b{font-weight:700}
 .ft td.tg{color:%(MUTED)s;padding-right:.5cqw}
 .ft .c{height:2.75cqw;display:flex;align-items:center;justify-content:flex-end;padding:0 .45cqw;margin:.05cqw;font-weight:500}
 .ft .c.hi{background:%(OKBG)s;color:%(OKT)s}.ft .c.lo{background:%(MISSBG)s;color:%(MISST)s}
@@ -372,17 +373,20 @@ def _events(d: HourlyTv, g: str, p: dict) -> str:
 
 
 # When everything does not fit on the screen, the browser shrinks the remark text step by step (down to a readable
-# minimum) instead of cutting the legend off. Nothing moves; it is measured again on every redraw.
-# Still too tall at the smallest remark size: switch to the dense layout (smaller rows) and fit again.
+# minimum), then switches to the dense layout (smaller rows), and if it is still too tall scales the whole screen
+# down evenly: nothing is ever cut off, the legend stays on screen. It is measured again on every redraw.
 # A KPI figure wider than its cell (very large figures) gets a smaller font until it fits: a figure is never cut.
-FIT_SCRIPT = ("<script>(function(){const hv=document.currentScript.parentElement;"
-              "const over=()=>hv.scrollHeight>hv.clientHeight+1;"
+FIT_SCRIPT = ("<script>(function(){const hv=document.currentScript.parentElement,inn=hv.querySelector('.in');"
+              "const over=()=>inn.scrollHeight>inn.clientHeight+1;"
               "const shrink=()=>{let f=0.98;hv.style.setProperty('--ef',f+'cqw');"
-              "while(f>0.6&&over()){f=Math.round((f-0.04)*100)/100;hv.style.setProperty('--ef',f+'cqw')}};"
+              "while(f>0.8&&over()){f=Math.round((f-0.03)*100)/100;hv.style.setProperty('--ef',f+'cqw')}};"
+              "let base=0;const scale=k=>{const on=k<1;inn.style.transform=on?'scale('+k+')':'';"
+              "inn.style.width=on?(100/k)+'%':'';inn.style.flex=on?'none':'';inn.style.height=on?(base/k)+'px':''};"
               "const cells=()=>{for(const[s,lo,f0]of[['.kpi .s',.55,.78],['.kpi .a',.9,1.45]])"
               "for(const e of hv.querySelectorAll(s)){let f=f0;e.style.fontSize='';"
               "while(f>lo&&e.scrollWidth>e.clientWidth+1){f=Math.round((f-.02)*100)/100;e.style.fontSize=f+'cqw'}}};"
-              "const fit=()=>{cells();shrink();if(over()&&!hv.classList.contains('dense')){hv.classList.add('dense');shrink()}};"
+              "const fit=()=>{scale(1);cells();shrink();if(over()&&!hv.classList.contains('dense')){hv.classList.add('dense');shrink()}"
+              "base=inn.clientHeight;let k=1;while(over()&&k>0.5){k=Math.round(k*0.97*1000)/1000;scale(k)}};"
               "(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>requestAnimationFrame(fit))})()</script>")
 
 
@@ -428,4 +432,4 @@ def render(d: HourlyTv, kiosk: bool = False, now: dt.datetime | None = None, the
               f'</span></div>')
     lines = sum(len(d.fleets.get(g, pd.DataFrame())) for g in GROUPS)
     dense = " dense" if lines > 10 else ""
-    return f'{css}<div class="hv {mode}{dense} {theme}">{head}{top}{boards}{foot}{FIT_SCRIPT}</div>'
+    return f'{css}<div class="hv {mode}{dense} {theme}"><div class="in">{head}{top}{boards}{foot}</div>{FIT_SCRIPT}</div>'
