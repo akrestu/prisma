@@ -374,7 +374,8 @@ def _events(d: HourlyTv, g: str, p: dict) -> str:
 
 # The screen is sized on the server, as the equipment screen: the height of the content is estimated from what is on
 # it (rows, wrapped hauler lists, remark lines) in cqw, and when it is taller than the 16:9 frame the whole content is
-# scaled down evenly with CSS. Nothing depends on a script, so nothing is ever cut off.
+# scaled down evenly with CSS. A small script then checks the real height (fonts differ between screens) and
+# scales down a little more if it is still too tall, so nothing is ever cut off.
 FRAME = 56.25 - 2.2            # 16:9 height in cqw minus the vertical padding
 
 
@@ -400,7 +401,7 @@ def content_height(d: HourlyTv, dense: bool, z: float = 1.0) -> float:
                 if len(e):
                     chars = sum(len(str(x or "")) + 30 for x in e["remark"])
                     h += _lines("x" * chars, int(165 / z)) * 1.52 + .8
-    return h * 1.04          # margin: fonts and wrapping differ a little between screens
+    return h * 1.08          # margin: fonts and wrapping differ a little between screens
 
 
 # A KPI figure wider than its cell (very large figures) gets a smaller font until it fits: a figure is never cut.
@@ -408,7 +409,13 @@ FIT_SCRIPT = ("<script>(function(){const hv=document.currentScript.parentElement
               "const cells=()=>{for(const[s,lo,f0]of[['.kpi .s',.55,.78],['.kpi .a',.9,1.45]])"
               "for(const e of hv.querySelectorAll(s)){let f=f0;e.style.fontSize='';"
               "while(f>lo&&e.scrollWidth>e.clientWidth+1){f=Math.round((f-.02)*100)/100;e.style.fontSize=f+'cqw'}}};"
-              "(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>requestAnimationFrame(cells))})()</script>")
+              "const inn=hv.querySelector('.in'),F=parseFloat(inn.dataset.frame);let z=parseFloat(inn.dataset.z);"
+              # last guard, as the old screen: if the real fonts still make it taller than the frame, scale down more
+              "const over=()=>{const b=hv.getBoundingClientRect();"
+              "return inn.getBoundingClientRect().bottom>b.bottom-parseFloat(getComputedStyle(hv).paddingBottom)+1};"
+              "const fit=()=>{cells();while(over()&&z>0.5){z=Math.round((z-0.01)*1000)/1000;"
+              "inn.style.transform='scale('+z+')';inn.style.width=(100/z)+'%';inn.style.minHeight=(F/z)+'cqw'}};"
+              "(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>requestAnimationFrame(fit))})()</script>")
 
 
 def render(d: HourlyTv, kiosk: bool = False, now: dt.datetime | None = None, theme: str = "dark") -> str:
@@ -455,5 +462,5 @@ def render(d: HourlyTv, kiosk: bool = False, now: dt.datetime | None = None, the
     z = min(1.0, FRAME / content_height(d, dense))
     z = min(1.0, FRAME / content_height(d, dense, z))   # once more: wider content wraps less
     fit = (f"transform:scale({z:.4f});width:{100 / z:.3f}%;" if z < 1 else "") + f"min-height:{FRAME / z:.3f}cqw"
-    return (f'{css}<div class="hv {mode}{" dense" if dense else ""} {theme}"><div class="in" style="{fit}">'
+    return (f'{css}<div class="hv {mode}{" dense" if dense else ""} {theme}"><div class="in" data-z="{z:.4f}" data-frame="{FRAME}" style="{fit}">'
             f'{head}{top}{boards}{foot}</div>{FIT_SCRIPT}</div>')
