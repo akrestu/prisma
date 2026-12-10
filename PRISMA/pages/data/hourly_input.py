@@ -20,9 +20,8 @@ from db.engine import session_scope
 user = require("hourly_input")
 sites = [x for x in sites_for(user) if x != UNMAPPED]
 st.title("Input hourly production")
-st.caption("Trips per hauler per production hour, entered here in the grid or uploaded with the Excel template of "
-           "the shift. Saved lines show on the hourly TV within a minute; submit the shift for the Site Manager's "
-           "approval before closing (09:00 WIB the next day).")
+st.caption("Trips per hauler per hour. Pick the shift, fill the grid, save, then submit it to the Site Manager "
+           "before closing (09:00 WIB the next day).")
 if not sites:
     st.info("No site access.")
     st.stop()
@@ -35,8 +34,8 @@ p_date, p_shift, p_slot = H.production_hour(now_wib())
 goto = st.session_state.pop("hi_goto", None)   # after an upload: open the shift that was just saved
 if goto:
     st.session_state["hi_site"], st.session_state["hi_date"], st.session_state["hi_shift"] = goto
-bar = st.container(border=True)                      # which shift + its status and approval, in one place
-a, b, c = bar.columns([1.2, 1, 1], vertical_alignment="bottom")
+# one row: which shift (site · date · shift) and who leads it; its status and Submit sit right under it
+a, b, c, d = st.columns([1.1, 1, 0.7, 1.6], vertical_alignment="bottom")
 site = a.selectbox("Site", sites, key="hi_site")
 date = b.date_input("Production date", p_date, key="hi_date", format="DD/MM/YYYY",
                     help="The production day starts at 06:00; the night shift after midnight belongs to the date before")
@@ -82,6 +81,8 @@ def to_grid(df: pd.DataFrame) -> pd.DataFrame:
     if "operator" in df:                                   # old lines carry a name instead of an NRP
         g["loader_nrp"] = g["loader_nrp"].fillna(df["operator"])
     g["hauler_model"] = g["hauler"].map(unit_model).fillna(g["hauler_model"])
+    num = [*H.R, "distance_m", "dist_v"]               # numbers, so an empty hour shows empty (not "None")
+    g[num] = g[num].apply(pd.to_numeric, errors="coerce").astype(float)
     return g
 
 
@@ -129,15 +130,18 @@ def from_grid(g: pd.DataFrame) -> pd.DataFrame:
     return g.assign(remark_code=None, remark=None)     # remarks are entered per hour in their own table
 
 
+coord = d.text_input("Shift boss", coord_now, key=f"hi_coord_{site}_{date}_{shift}",
+                     placeholder="Name of the shift boss", help="Shown in the header of the hourly TV screen")
+
 # ------------------------------------------------------------------ approval status of the shift
-with bar:
-    st.divider()
+with st.container(border=True):
     a, b = st.columns([4, 1.3], vertical_alignment="center")
     icon, color = {SF.APPROVED: (":material/verified:", "green"), SF.SUBMITTED: (":material/hourglass_top:", "blue"),
                    SF.REJECTED: (":material/undo:", "red")}.get(flow.status, (":material/edit_note:", "gray"))
     now_txt = (f" · current hour **{H.slot_label(shift, p_slot)}**" if (date, shift) == (p_date, p_shift) else "")
+    saved = f" · last saved by {stamp}" if sh is not None else ""
     a.markdown(f":{color}-badge[{icon} {flow.label if sh else 'Not entered yet'}] · closing "
-               f"{SF.closes_at(date).astimezone(WIB):%d %b %H:%M} WIB{now_txt}")
+               f"{SF.closes_at(date).astimezone(WIB):%d %b %H:%M} WIB{now_txt}{saved}")
     if review and flow.status in (SF.APPROVED, SF.REJECTED):
         a.caption(f"{'Approved' if flow.status == SF.APPROVED else 'Rejected'} by {review[0]} · "
                   f"{review[1].astimezone(WIB):%d %b %H:%M} WIB" + (f" — {review[2]}" if review[2] else ""))
@@ -245,8 +249,8 @@ def remark_box() -> None:
             a, b = st.columns([12, 1], vertical_alignment="center")
             note = f" — {r.remark}" if isinstance(r.remark, str) and r.remark else ""
             truck = f" · {r.hauler}" if isinstance(r.hauler, str) and r.hauler else ""
-            a.markdown(f"`{H.span_label(shift, r.slot_from, r.slot_to)}` **{r.loader}**{truck} · "
-                       f"{H.remark_label(r.code) or ''}{note}")
+            what = " — ".join(x for x in (H.remark_label(r.code), note.removeprefix(" — ")) if x)
+            a.markdown(f"`{H.span_label(shift, r.slot_from, r.slot_to)}` **{r.loader}**{truck} · {what}")
             if b.button("", key=f"hi_rm_del_{r.ids[0]}", icon=":material/delete:", help="Delete this remark",
                         disabled=flow.locked):
                 try:
@@ -264,13 +268,8 @@ def remark_box() -> None:
 # ------------------------------------------------------------------ web grid
 with t_web:
     base = rows if sh is not None else (prev if prev is not None and len(prev) else pd.DataFrame(columns=GRID))
-    a, b = st.columns([1.2, 2], vertical_alignment="bottom")
-    coord = a.text_input("Shift boss", coord_now, key=f"hi_coord_{site}_{date}_{shift}",
-                         placeholder="Name of the shift boss", help="Shown in the header of the hourly TV screen")
-    if sh is not None:
-        b.caption(f":material/history: Last saved by {stamp}")
-    elif prev is not None and len(prev):
-        b.caption(":material/content_copy: New shift: lines copied from the previous shift (no trips). Change or "
+    if sh is None and prev is not None and len(prev):
+        st.caption(":material/content_copy: New shift: lines copied from the previous shift (no trips). Change or "
                   "delete what differs.")
     legacy = base[base["hauler"].isna() & base["hauler_model"].notna()] if len(base) and "hauler" in base else []
     if len(legacy):
@@ -318,9 +317,15 @@ with t_web:
     # who first (pinned while scrolling), then trips per hour, then where: the columns used every hour come first
     order = ["loader", "hauler", "loader_nrp", "hauler_nrp", "material", "hauler_model", *H.R, "pit", "disposal",
              "distance_m", "dist_v"]
-    st.caption(":material/info: One row per hauler and disposal: when a hauler goes to a second disposal, or its "
-               "operator changes during the shift, add a second row for the same hauler. **Operator** and **Hauler "
-               "operator** are required. Scroll right for PIT, disposal and distances.")
+    with st.expander(":material/help: How to fill the grid", expanded=sh is None):
+        st.markdown(
+            "1. **One row per hauler.** Pick the **Excavator** and **Hauler ID**, then the **Operator** and **Hauler "
+            "operator** (both required). Add a row at the bottom of the grid (**+**).\n"
+            "2. **Type the trips of each hour** in the hour columns (06-07, 07-08, …). Leave an hour empty when there "
+            "were no trips.\n"
+            "3. **Scroll right** for PIT, disposal and distances. A hauler that moves to a second disposal, or gets "
+            "another operator, gets a second row.\n"
+            "4. **Save shift** below the grid (as often as you like), then **Submit for approval** at the top.")
     grid = st.data_editor(work, num_rows="dynamic", hide_index=True, width="stretch", column_config=cfg,
                           column_order=order, key=gkey, height=min(600, 38 * (len(work) + 3) + 40),
                           on_change=fill_model, args=(gkey, wkey))
@@ -350,16 +355,17 @@ with t_web:
         if res.warnings:
             with st.expander(f":material/warning: {len(res.warnings)} warning(s) — saving is still possible"):
                 st.markdown("\n".join(f"- {w}" for w in res.warnings))
-        if dirty:
-            st.caption(":orange[:material/edit: Unsaved changes.] Changing the site, date or shift discards them.")
-        elif sh is not None:
-            st.caption(":green[:material/check_circle: All changes saved.]")
     with act:
+        s_txt, s_btn = st.columns([3, 1], vertical_alignment="center")
+        if dirty:
+            s_txt.caption(":orange[:material/edit: Unsaved changes.] Changing the site, date or shift discards them.")
+        elif sh is not None:
+            s_txt.caption(":green[:material/check_circle: All changes saved.]")
         if flow.locked:
-            reason = st.text_input("Reason for the change (required)", key=f"hi_cr_reason_{site}_{date}_{shift}",
-                                   placeholder="e.g. ritase WDT017 jam 09-10 salah ketik, hasil cek form")
-            if st.button("Send change request", type="primary", key="hi_cr", disabled=bool(res.problems),
-                         icon=":material/send:") and not res.problems:
+            reason = s_txt.text_input("Reason for the change (required)", key=f"hi_cr_reason_{site}_{date}_{shift}",
+                                      placeholder="e.g. ritase WDT017 jam 09-10 salah ketik, hasil cek form")
+            if s_btn.button("Send change request", type="primary", key="hi_cr", disabled=bool(res.problems),
+                            icon=":material/send:", width="stretch") and not res.problems:
                 try:
                     with st.spinner("Sending…"), session_scope() as s:
                         repo.request_change(s, site, date, shift, coord, res.rows, reason, user.username)
@@ -373,8 +379,8 @@ with t_web:
                     st.session_state["hi_msg"] = (f"Change request for {site} {date:%d %b} {shift} sent to the Site "
                                                   "Manager; the shift keeps its current lines until it is approved.")
                     st.rerun()
-        elif st.button("Save shift", type="primary", key="hi_save", disabled=bool(res.problems),
-                       icon=":material/save:", help="Fix the problems listed above first" if res.problems else None) \
+        elif s_btn.button("Save shift", type="primary", key="hi_save", disabled=bool(res.problems), width="stretch",
+                          icon=":material/save:", help="Fix the problems listed above first" if res.problems else None) \
                 and not res.problems:
             try:
                 with st.spinner("Saving the shift…"), session_scope() as s:
