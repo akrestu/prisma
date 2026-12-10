@@ -200,6 +200,24 @@ def test_filters_restore_from_url_and_are_remembered(world):
     assert at2.multiselect(key="f_site").value == ["WBK-BAU"]
 
 
+def test_custom_range_keeps_the_first_click(world):
+    """The range picker reruns after its first click with one date: it must stay, or the second click is lost."""
+    at = AppTest.from_file(str(APP_DIR / "pages/dashboard/production_ob.py"), default_timeout=180)
+    at.session_state["user"] = load_user(world, "adm")
+    at.query_params.update({"period": "custom", "from": "2026-09-01", "to": "2026-09-10"})
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    at.date_input(key="f_range").set_value((dt.date(2026, 9, 5),)).run()      # first click of a new range
+    assert not at.exception, [e.value for e in at.exception]
+    assert tuple(at.date_input(key="f_range").value) == (dt.date(2026, 9, 5),)
+    world.expire_all()                               # the half-picked range is not remembered for the account
+    saved = world.query(m.User).filter(m.User.username == "adm").one().default_filters
+    assert saved["f_range"] == ["2026-09-01", "2026-09-10"]
+    at.date_input(key="f_range").set_value((dt.date(2026, 9, 5), dt.date(2026, 9, 8))).run()   # second click
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("5 – 8 Sep 2026" in x.value for x in at.markdown)
+
+
 def test_compare_shows_change_against_previous_period(world):
     at = AppTest.from_file(str(APP_DIR / "pages/dashboard/overview.py"), default_timeout=180)
     at.session_state["user"] = load_user(world, "adm")

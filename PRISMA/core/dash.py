@@ -348,7 +348,8 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
     custom = None
     if preset == "custom":
         rng = st.session_state.get("f_range")
-        if not (isinstance(rng, (list, tuple)) and len(rng) == 2) or rng[0] < first or rng[1] > anchor:
+        # one date = the user is between the two clicks of the range picker: keep it, or the second click is lost
+        if not (isinstance(rng, (list, tuple)) and 1 <= len(rng) <= 2) or any(d < first or d > anchor for d in rng):
             st.session_state["f_range"] = F.preset_range("mtd", anchor, first)
         picked = r[2].date_input("From – to", min_value=first, max_value=anchor, key="f_range", format="DD/MM/YYYY")
         custom = tuple(picked) if isinstance(picked, (list, tuple)) and len(picked) == 2 else None
@@ -414,6 +415,8 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
         prev = load(*prev_rng) if prev_rng[1] >= first else None
 
     state = {k: st.session_state.get(k) for k in (*F.FIELDS, "f_range")}
+    if preset == "custom" and custom is None:       # half-picked range: keep the last complete one in link and account
+        state["f_range"] = st.session_state.get("_flt", {}).get("f_range")
     _persist(user, state)
     c = Ctx(user, allowed, sel, F.month_start(d1), pub, cur.versions, cur.ev, cur.st, cur.rit, cur.coal, cur.fuel,
             cur.receipt, d0, d1, months=cur.months, anchor=anchor, last_complete=last_complete, preset=preset,
