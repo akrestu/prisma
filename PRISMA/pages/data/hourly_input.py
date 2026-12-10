@@ -99,17 +99,23 @@ def apply_edits(g: pd.DataFrame, edits: dict) -> pd.DataFrame:
     return g.reset_index(drop=True)
 
 
-def fill_model(gkey: str, wkey: str) -> None:
-    """Hauler ID picked or changed: put its model from the unit population in the grid straight away. The editor is
-    rebuilt (new key) on the edited rows, so the change shows before saving."""
-    edits = st.session_state.get(gkey) or {}
-    touched = any("hauler" in ch for ch in (edits.get("edited_rows") or {}).values())         or any(r.get("hauler") for r in edits.get("added_rows") or [])
-    if not touched:
-        return
-    g = apply_edits(st.session_state[wkey], edits)
+def commit_lines(lkey: str, tkey: str, wkey: str) -> None:
+    """A line was added, changed or deleted in Units & locations: fold the unsaved trips and that change into the
+    working rows and rebuild both editors (new keys), so the trips grid follows the lines and a picked Hauler ID
+    shows its model at once. Trips are folded first: their row numbers refer to the rows before this change."""
+    g = apply_edits(st.session_state[wkey], {"edited_rows": (st.session_state.get(tkey) or {}).get("edited_rows")})
+    g = apply_edits(g, st.session_state.get(lkey) or {})
     g["hauler_model"] = g["hauler"].map(unit_model).where(g["hauler"].notna(), g["hauler_model"])  # old model lines kept
     st.session_state[wkey] = g
     st.session_state[f"{wkey}_n"] = st.session_state.get(f"{wkey}_n", 0) + 1
+
+
+def commit_trips(tkey: str, wkey: str) -> None:
+    """The hours shown change: keep the trips typed so far in the working rows before the trips grid is rebuilt."""
+    edits = (st.session_state.get(tkey) or {}).get("edited_rows")
+    if edits:
+        st.session_state[wkey] = apply_edits(st.session_state[wkey], {"edited_rows": edits})
+        st.session_state[f"{wkey}_n"] = st.session_state.get(f"{wkey}_n", 0) + 1
 
 
 def missing_operators(df: pd.DataFrame) -> list[str]:
@@ -310,30 +316,57 @@ with t_web:
            for r, lbl in zip(H.R, slots, strict=True)},
     }
     wkey = f"hi_work_{site}_{date}_{shift}_{ver}"            # the rows the editor starts from (models filled in)
-    if wkey not in st.session_state:
-        st.session_state[wkey] = to_grid(base).reset_index(drop=True)
+    if wkey not in st.session_state:   # grouped by excavator, so a checker types down one fleet at a time
+        st.session_state[wkey] = to_grid(base).sort_values(["loader", "hauler"], kind="stable", na_position="last") \
+            .reset_index(drop=True)
     work = st.session_state[wkey]
-    gkey = f"hi_grid_{site}_{date}_{shift}_{ver}_{st.session_state.get(f'{wkey}_n', 0)}"
-    # who first (pinned while scrolling), then trips per hour, then where: the columns used every hour come first
-    order = ["loader", "hauler", "loader_nrp", "hauler_nrp", "material", "hauler_model", *H.R, "pit", "disposal",
-             "distance_m", "dist_v"]
-    with st.expander(":material/help: How to fill the grid", expanded=sh is None):
+    n = st.session_state.get(f"{wkey}_n", 0)
+    lkey, tkey = f"hi_lines_{site}_{date}_{shift}_{ver}_{n}", f"hi_trips_{site}_{date}_{shift}_{ver}_{n}"
+    live = (date, shift) == (p_date, p_shift)
+    with st.expander(":material/help: How to fill", expanded=sh is None):
         st.markdown(
-            "1. **One row per hauler.** Pick the **Excavator** and **Hauler ID**, then the **Operator** and **Hauler "
-            "operator** (both required). Add a row at the bottom of the grid (**+**).\n"
-            "2. **Type the trips of each hour** in the hour columns (06-07, 07-08, …). Leave an hour empty when there "
-            "were no trips.\n"
-            "3. **Scroll right** for PIT, disposal and distances. A hauler that moves to a second disposal, or gets "
-            "another operator, gets a second row.\n"
-            "4. **Save shift** below the grid (as often as you like), then **Submit for approval** at the top.")
-    grid = st.data_editor(work, num_rows="dynamic", hide_index=True, width="stretch", column_config=cfg,
-                          column_order=order, key=gkey, height=min(600, 38 * (len(work) + 3) + 40),
-                          on_change=fill_model, args=(gkey, wkey))
+            "1. **Units & locations**, once per shift (copied from the previous shift): one row per hauler with its "
+            "**Excavator**, **Hauler ID**, both **operators** (required), PIT and disposal. Add a row with **+**. A "
+            "hauler that moves to another disposal or gets another operator gets a second row.\n"
+            "2. **Trips per hour**, every hour: type the trips of each hauler in the hour column. Leave it empty when "
+            "there were no trips. **This hour** shows the hour running now and the one before; **All hours** shows "
+            "the whole shift for corrections.\n"
+            "3. **Save shift** (as often as you like), then **Submit for approval** at the top.")
+
+    # ---- 1 · who and where: changes rarely, every change is kept at once (commit_lines)
+    with st.expander(f":material/local_shipping: **1 · Units & locations** · {len(work)} line(s)",
+                     expanded=len(work) == 0 or sh is None):
+        st.data_editor(work, num_rows="dynamic", hide_index=True, width="stretch", column_config=cfg, key=lkey,
+                       column_order=["loader", "hauler", "loader_nrp", "hauler_nrp", "material", "hauler_model",
+                                     "pit", "disposal", "distance_m", "dist_v"],
+                       height=min(600, 38 * (len(work) + 3) + 40), on_change=commit_lines, args=(lkey, tkey, wkey))
+
+    # ---- 2 · trips: only the hours to type, the lines fixed; not rebuilt while typing, so the cursor stays
+    h1, h2 = st.columns([3, 1.4], vertical_alignment="bottom")
+    h1.markdown("**2 · Trips per hour**")
+    views = ["This hour", "All hours"]
+    view = h2.segmented_control("Hours", views, default=views[0] if live else views[1], key=f"hi_view_{site}_{date}_"
+                                f"{shift}", label_visibility="collapsed", on_change=commit_trips, args=(tkey, wkey)) \
+        or views[1]
+    shown = H.R[max(p_slot - 2, 0):p_slot] if view == views[0] and live else H.R
+    trip_cfg = {**cfg, "loader": st.column_config.TextColumn("Excavator", disabled=True, pinned=True),
+                "hauler": st.column_config.TextColumn("Hauler", disabled=True, pinned=True)}
+    if len(work):
+        trips = st.data_editor(work, num_rows="fixed", hide_index=True, width="stretch", column_config=trip_cfg,
+                               column_order=["loader", "hauler", *shown], key=tkey,
+                               height=min(700, 35 * (len(work) + 1) + 3))
+        tot = trips[shown].sum(min_count=1)
+        st.caption("Trips · " + " · ".join(f"{slots[H.R.index(r)]}: **{fmt_num(tot[r]) if pd.notna(tot[r]) else '—'}"
+                                            "**" for r in shown))
+    else:
+        trips = work
+        st.info("Add the haulers of this shift in **1 · Units & locations** first.", icon=":material/arrow_upward:")
+    grid = trips
     res = H.resolve(from_grid(grid), lf, tg, units, ops, hourly_models=hmt,
                     locations=locs)
     res.problems.extend(missing_operators(grid))
 
-    edits = st.session_state.get(gkey) or {}
+    edits = st.session_state.get(tkey) or {}
     dirty = any(edits.get(k) for k in ("edited_rows", "added_rows", "deleted_rows")) \
         or st.session_state.get(f"{wkey}_n", 0) > 0 or coord != coord_now \
         or (sh is None and len(base) > 0)                  # lines copied from the previous shift: not saved yet

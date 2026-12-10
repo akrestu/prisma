@@ -523,3 +523,23 @@ def test_setup_checklist_shows_what_a_site_still_needs(world):
     at = run_path("pages/admin/operators.py", load_user(world, "sm"))
     assert not at.exception, [e.value for e in at.exception]
     assert any("to fill" in x.value for x in at.markdown)            # the checklist under the site choice
+
+
+def test_hourly_input_splits_lines_and_trips(world):
+    """Units & locations and Trips per hour are two grids over the same lines; a live shift opens on this hour."""
+    from core import hourly as H
+    from core.config import now_wib
+    from tests.test_hourly import LF, OPS, TG, UNITS, hauler_rows
+    world.add_all([m.LoadFactor(site="WBK-BAU", material="OB - FreeDig", material_group="OB", hauler_model="777E",
+                                muatan=41), m.LoaderTarget(site="WBK-BAU", unit_id="WEX019", model="CAT6020",
+                                                           material_group="OB", target_per_hour=800)])
+    d, shift, _ = H.production_hour(now_wib())
+    repo.save_hourly(world, "WBK-BAU", d, shift, "PJA",
+                     H.resolve(hauler_rows({"hauler": "WHT026", "r1": 2}), LF, TG, UNITS, OPS).rows, "op1")
+    world.commit()
+    at = run_path("pages/data/hourly_input.py", load_user(world, "sm"))
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("1 · Units & locations" in e.label for e in at.expander)
+    assert any("2 · Trips per hour" in x.value for x in at.markdown)
+    assert at.session_state[f"hi_view_WBK-BAU_{d}_{shift}"] == "This hour"
+    assert any(c.value.startswith("Trips · ") for c in at.caption)
