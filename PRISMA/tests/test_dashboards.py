@@ -485,3 +485,24 @@ def test_unit_population_page_shows_movements(world, parsed):
     assert any(t.label == "Unit movements (1)" for t in at.tabs), [t.label for t in at.tabs]
     at.text_input(key="mv_q").input(unit).run()
     assert any(f"History of {unit}" in c.value and "→ WBK-BAU" in c.value for c in at.caption), [c.value for c in at.caption]
+
+
+def test_shift_approval_page_shows_submitted_shift_and_marks_changed_lines(world):
+    import datetime as dt
+
+    from core import hourly as H
+    from tests.test_hourly import LF, OPS, TG, UNITS, hauler_rows
+    d = dt.date(2026, 9, 26)
+    rows = lambda trips: H.resolve(hauler_rows({"hauler": "WHT026", "r1": trips}), LF, TG, UNITS, OPS).rows  # noqa: E731
+    repo.save_hourly(world, "WBK-BAU", d, "DS", "PJA", rows(2), "op1")
+    repo.submit_shift(world, "WBK-BAU", d, "DS", "op1")
+    repo.save_hourly(world, "WBK-BAU", d, "NS", "PJA", rows(1), "op1")
+    sh = repo.submit_shift(world, "WBK-BAU", d, "NS", "op1")
+    repo.review_shift(world, sh.id, True, "sm")
+    repo.request_change(world, "WBK-BAU", d, "NS", "PJA", rows(3), "typo jam 18-19", "op1")
+    world.commit()
+    at = run_path("pages/data/shift_approval.py", load_user(world, "sm"))
+    assert not at.exception, [e.value for e in at.exception]
+    assert [t.label for t in at.tabs] == ["Submitted shifts (1)", "Change requests (1)"]
+    assert any("WBK-BAU" in x.value and "DS" in x.value for x in at.markdown)
+    assert any("1 changed, new or removed" in e.label for e in at.expander)

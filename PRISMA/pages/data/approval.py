@@ -1,9 +1,11 @@
 """Approval queue per site: KPI preview + data quality → Approve / Reject."""
+import pandas as pd
 import streamlit as st
 
 from auth.access import can_review
 from core import dash, metrics
 from core import ingest as ing
+from core.config import WIB
 from core.ui import fmt_num, fmt_pct, require, sites_for
 from core.validate import PRODUCTION_DATA
 from db import models as m
@@ -30,7 +32,7 @@ def _confirm(action: str, row, comment: str) -> None:
     what = f"**{row['site']} · {row['month']:%B %Y}** (upload #{row['upload_id']})"
     if action == "approve":
         st.markdown(f"Publish {what}? Viewers and TVs will show it right away; the previous version for this "
-                    "site & month becomes SUPERSEDED.")
+                    "site & month is replaced (kept in Upload history).")
     else:
         st.markdown(f"Reject {what}?  \nReason: {comment}")
     a, b = st.columns(2)
@@ -63,7 +65,7 @@ def _version(s, us_id: int) -> m.UploadSite:
 def _approve_all(rows) -> None:
     """Bulk approval for a yearly import: every listed site × month without critical findings, oldest first."""
     st.markdown(f"Publish **{len(rows)}** site × month version(s) without critical findings? Viewers and TVs show "
-                "them right away; the previous version of each site & month becomes SUPERSEDED.")
+                "them right away; the previous version of each site & month is replaced (kept in Upload history).")
     st.caption(", ".join(f"{r['site']} {r['month']:%b %Y}" for r in rows))
     a, b = st.columns(2)
     if a.button("Approve and publish all", type="primary", width="stretch"):
@@ -86,7 +88,8 @@ def _approve_all(rows) -> None:
 user = require("approval")
 sites = sites_for(user)
 st.title(f"Approve {PRODUCTION_DATA}")
-st.caption("Review each site's uploaded Production Data (KPIs and data checks), then approve or reject it.")
+st.caption("Check each upload's figures and data issues, then approve it (Viewers and TVs see it at once) or "
+           "reject it with a reason.")
 
 with session_scope() as s:
     queue = repo.upload_sites(s, sites, [ing.PENDING])
@@ -99,9 +102,7 @@ if queue.empty:
 n_crit = sum(1 for d in queue["dq_summary"] if (d or {}).get("critical"))
 dash.summary(f"{len(queue)} site upload(s) waiting for approval",
              f"{n_crit} with critical data quality findings" if n_crit else "none with critical data quality findings",
-             f"oldest from {queue['uploaded_at'].min():%d %b %H:%M}")
-st.caption("Data reaches Viewers and TVs only after approval; the previous version for the same site & month "
-           "automatically becomes SUPERSEDED.")
+             f"oldest from {pd.Timestamp(queue['uploaded_at'].min()).tz_convert(WIB):%d %b %H:%M} WIB")
 
 # newest pending version per site × month, without critical findings (older duplicates and critical ones are
 # reviewed one by one below)
@@ -117,28 +118,29 @@ if len(clean_rows) > 1:
 for _, row in queue.iterrows():
     dq = row["dq_summary"] or {}
     summ = row["summary"] or {}
-    head = (f"**{row['site']}** · {row['month']:%B %Y} · upload #{row['upload_id']} · {row['filename']} · "
-            f"by {row['uploader'] or '-'}")
+    crit, warn = int(dq.get("critical", 0)), int(dq.get("warn", 0))
+    badge = (f":red-badge[:material/error: {crit} critical issue(s)]" if crit else
+             f":orange-badge[:material/warning: {warn} to check]" if warn else ":green-badge[:material/check: no issues]")
     with st.container(border=True):
-        st.markdown(head)
+        st.markdown(f"**{row['site']} · {row['month']:%B %Y}** &nbsp; {badge}")
+        st.caption(f"Uploaded by {row['uploader'] or '-'} · {pd.Timestamp(row['uploaded_at']).tz_convert(WIB):%d %b %H:%M} WIB · {row['filename']} · "
+                   f"upload #{row['upload_id']} · {fmt_num(summ.get('units', 0))} units")
         k, r, findings = _preview(int(row["upload_id"]), row["site"])
-        c = st.columns(4)
-        c[0].metric("Units", summ.get("units", 0))
-        c[1].metric("PA", fmt_pct(k["PA"].iloc[0]) if k is not None else "—")
-        c[2].metric("UoA", fmt_pct(k["UoA"].iloc[0]) if k is not None else "—")
-        c[3].metric("MTBS (hrs)", fmt_num(r["MTBS"].iloc[0], 1) if r is not None else "—")
-        c = st.columns(4)
-        c[0].metric("OB (BCM)", fmt_num(summ.get("ob_bcm")))
-        c[1].metric("Coal (t)", fmt_num(summ.get("coal_ton"), 1))
-        c[2].metric("Fuel (L)", fmt_num(summ.get("fuel_liters")))
-        crit = int(dq.get("critical", 0))
-        label = f"Data quality: {crit} critical · {int(dq.get('warn', 0))} to check · {int(dq.get('info', 0))} info"
+        c = st.columns(6)
+        c[0].metric("PA", fmt_pct(k["PA"].iloc[0]) if k is not None else "—")
+        c[1].metric("UoA", fmt_pct(k["UoA"].iloc[0]) if k is not None else "—")
+        c[2].metric("MTBS (hrs)", fmt_num(r["MTBS"].iloc[0], 1) if r is not None else "—")
+        c[3].metric("OB (BCM)", fmt_num(summ.get("ob_bcm")))
+        c[4].metric("Coal (t)", fmt_num(summ.get("coal_ton"), 1))
+        c[5].metric("Fuel (L)", fmt_num(summ.get("fuel_liters")))
+        label = f"Data issues: {crit} critical · {warn} to check · {int(dq.get('info', 0))} info"
         with st.expander(label, expanded=crit > 0):
             st.dataframe(findings, hide_index=True, width="stretch")
 
         key = f"us{row['id']}"
         n, a, b = st.columns([4, 1.1, 1], vertical_alignment="bottom")
-        comment = n.text_input("Comment (required when rejecting)", key=f"c_{key}")
+        comment = n.text_input("Comment (required when rejecting)", key=f"c_{key}",
+                               placeholder="e.g. fuel of 12 Nov missing, please re-upload")
         if a.button("Approve", key=f"a_{key}", type="primary", icon=":material/check:", width="stretch"):
             _confirm("approve", row, comment)
         if b.button("Reject", key=f"r_{key}", icon=":material/close:", width="stretch"):
