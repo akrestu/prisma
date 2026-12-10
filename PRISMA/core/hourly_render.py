@@ -47,7 +47,7 @@ CSS_TEMPLATE = """
 @font-face{font-family:'IBM Plex Sans';font-weight:700;src:url(/app/static/fonts/ibm-plex-sans-700.woff2) format('woff2')}
 .hv{container-type:inline-size;background:%(BG)s;color:%(TEXT)s;font-family:%(F)s;font-variant-numeric:tabular-nums;
  box-sizing:border-box;padding:1.1cqw 1.6cqw;overflow:hidden;display:flex;flex-direction:column}
-.hv>.in{display:flex;flex-direction:column;gap:.8cqw;transform-origin:0 0}.hv>.in>*{flex-shrink:0}
+.hv>.in{display:flex;flex-shrink:0;flex-direction:column;gap:.8cqw;transform-origin:0 0}.hv>.in>*{flex-shrink:0}
 .hv.preview{aspect-ratio:16/9;width:100%%;border-radius:4px}
 .hv.kiosk{width:min(100vw,177.78vh);height:min(100vh,56.25vw);margin:0 auto}
 .hv *{box-sizing:border-box;font-family:%(F)s;min-width:0}
@@ -372,27 +372,43 @@ def _events(d: HourlyTv, g: str, p: dict) -> str:
     return f'<div class="ev">{blocks}</div>' if blocks else ""
 
 
-# When everything does not fit on the screen, the browser shrinks the remark text step by step (down to a readable
-# minimum), then switches to the dense layout (smaller rows), and if it is still too tall scales the whole screen
-# down evenly: nothing is ever cut off, the legend stays on screen. It is measured again on every redraw.
+# The screen is sized on the server, as the equipment screen: the height of the content is estimated from what is on
+# it (rows, wrapped hauler lists, remark lines) in cqw, and when it is taller than the 16:9 frame the whole content is
+# scaled down evenly with CSS. Nothing depends on a script, so nothing is ever cut off.
+FRAME = 56.25 - 2.2            # 16:9 height in cqw minus the vertical padding
+
+
+def _lines(text: str, per_line: int) -> int:
+    return max(1, -(-len(text or "") // per_line))
+
+
+def content_height(d: HourlyTv, dense: bool, z: float = 1.0) -> float:
+    """Estimated height of the screen content in cqw before scaling by `z` (the content is 1/z as wide then, so
+    remarks and hauler lists wrap less)."""
+    row_min, per = (2.2, .85) if dense else (2.9, 1.0)
+    h = 2.5 + (11.7 if dense else 13.6) + 1.2 + .8 * 4            # header, top, legend, gaps
+    for g in GROUPS:
+        df = d.fleets.get(g, pd.DataFrame())
+        h += 1.9 + 1.45 + (1.9 if len(df) else 1.6)               # title, column heads, total row
+        for r in df.itertuples(index=False):
+            ids = f"{r.haulers} · {r.hauler_ids or ''}"
+            h += max(row_min, _lines(ids, int(34 / z)) * per + .5, 2 * per + .5)
+        ev = d.events
+        if ev is not None and len(ev) and len(df):
+            for ld in df["loader"]:
+                e = ev[ev["loader"] == ld]
+                if len(e):
+                    chars = sum(len(str(x or "")) + 30 for x in e["remark"])
+                    h += _lines("x" * chars, int(165 / z)) * 1.52 + .8
+    return h * 1.04          # margin: fonts and wrapping differ a little between screens
+
+
 # A KPI figure wider than its cell (very large figures) gets a smaller font until it fits: a figure is never cut.
-FIT_SCRIPT = ("<script>(function(){const hv=document.currentScript.parentElement,inn=hv.querySelector('.in');"
-              "let A=0,k=1;"   # A = room for the content: the 16:9 screen (or the kiosk window) minus padding
-              "const room=()=>{const c=getComputedStyle(hv),h=hv.classList.contains('kiosk')?hv.clientHeight:hv.clientWidth*9/16;"
-              "if(!hv.classList.contains('kiosk'))hv.style.height=h+'px';"
-              "return h-parseFloat(c.paddingTop)-parseFloat(c.paddingBottom)};"
-              "const over=()=>inn.scrollHeight>A/k+1;"
-              "const scale=x=>{k=x;const on=k<1;inn.style.transform=on?'scale('+k+')':'';"
-              "inn.style.width=on?(100/k)+'%':'';inn.style.minHeight=(A/k)+'px'};"
-              "const shrink=()=>{let f=0.98;hv.style.setProperty('--ef',f+'cqw');"
-              "while(f>0.8&&over()){f=Math.round((f-0.03)*100)/100;hv.style.setProperty('--ef',f+'cqw')}};"
+FIT_SCRIPT = ("<script>(function(){const hv=document.currentScript.parentElement;"
               "const cells=()=>{for(const[s,lo,f0]of[['.kpi .s',.55,.78],['.kpi .a',.9,1.45]])"
               "for(const e of hv.querySelectorAll(s)){let f=f0;e.style.fontSize='';"
               "while(f>lo&&e.scrollWidth>e.clientWidth+1){f=Math.round((f-.02)*100)/100;e.style.fontSize=f+'cqw'}}};"
-              "const fit=()=>{A=room();scale(1);cells();shrink();"
-              "if(over()&&!hv.classList.contains('dense')){hv.classList.add('dense');shrink()}"
-              "let x=1;while(over()&&x>0.5){x=Math.min(Math.round(x*0.97*1000)/1000,A/inn.scrollHeight*x*1.0);scale(x)}};"
-              "(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>requestAnimationFrame(fit))})()</script>")
+              "(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>requestAnimationFrame(cells))})()</script>")
 
 
 def render(d: HourlyTv, kiosk: bool = False, now: dt.datetime | None = None, theme: str = "dark") -> str:
@@ -435,6 +451,9 @@ def render(d: HourlyTv, kiosk: bool = False, now: dt.datetime | None = None, the
                if any(len(df) and df["on_default"].any() for df in d.fleets.values()) else '')
             + f'<span class="r">Garis putus-putus = target/jam · Ach = total ÷ (target/jam × jam terinput){off}'
               f'</span></div>')
-    lines = sum(len(d.fleets.get(g, pd.DataFrame())) for g in GROUPS)
-    dense = " dense" if lines > 10 else ""
-    return f'{css}<div class="hv {mode}{dense} {theme}"><div class="in">{head}{top}{boards}{foot}</div>{FIT_SCRIPT}</div>'
+    dense = content_height(d, False) > FRAME
+    z = min(1.0, FRAME / content_height(d, dense))
+    z = min(1.0, FRAME / content_height(d, dense, z))   # once more: wider content wraps less
+    fit = (f"transform:scale({z:.4f});width:{100 / z:.3f}%;" if z < 1 else "") + f"min-height:{FRAME / z:.3f}cqw"
+    return (f'{css}<div class="hv {mode}{" dense" if dense else ""} {theme}"><div class="in" style="{fit}">'
+            f'{head}{top}{boards}{foot}</div>{FIT_SCRIPT}</div>')
