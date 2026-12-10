@@ -47,7 +47,7 @@ def login_css() -> str:
 [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"]{{gap:0}}
 .st-key-init{{position:absolute;height:0;overflow:hidden}}  /* cookie-manager iframe: mounted, but takes no room */
 header[data-testid="stHeader"]{{background:transparent}}
-{k}{{min-height:100dvh;box-sizing:border-box;padding:56px 0 24px;display:flex;flex-direction:column;justify-content:center}}
+{k}{{min-height:100dvh;box-sizing:border-box;padding:56px 0;display:flex;flex-direction:column;justify-content:center}}
 {k} [data-testid="stHorizontalBlock"]{{gap:0;border:1px solid var(--pr-line);border-radius:10px;overflow:hidden;
   background:var(--pr-surface);align-items:stretch;box-shadow:0 12px 40px light-dark(rgba(0,0,0,.08),rgba(0,0,0,.35))}}
 {k} [data-testid="stColumn"]:first-child{{background:var(--pr-bg) url("data:image/svg+xml;base64,{stripes}")
