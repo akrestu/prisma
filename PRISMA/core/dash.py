@@ -78,11 +78,20 @@ def _hourly_ritase(sites: tuple, d0: dt.date, d1: dt.date, stamp: str) -> pd.Dat
         return repo.hourly_ritase(s, list(sites), d0, d1)
 
 
-def ritase(versions: pd.DataFrame, allowed: list[str]) -> pd.DataFrame:
+def ritase(versions: pd.DataFrame, allowed: list[str], fill: tuple | None = None) -> pd.DataFrame:
     """Official ritase of the versions' sites and months: Production Data before the cutover date, Hourly
-    Production from it on (core.hourly.official_ritase)."""
+    Production from it on (core.hourly.official_ritase). `fill` = (sites, from, to): also the APPROVED Hourly
+    Production of those sites and dates wherever Production Data has no ritase (core.hourly.ritase_with_fill),
+    months without any published version included."""
     from core import hourly as H
     imported = scope_filter(combine("ritase", versions), allowed)
+    if fill:
+        sites = sorted(set(fill[0]) & set(allowed))
+        with session_scope() as s:
+            cut = repo.hourly_cutover(s)
+            stamp = repo.hourly_stamp(s, sites)
+        hourly = _hourly_ritase(tuple(sites), fill[1], fill[2], stamp) if sites else None
+        return H.ritase_with_fill(imported, hourly, cut)
     if versions.empty:
         return imported
     sites = sorted(set(versions["site"]) & set(allowed))
@@ -93,7 +102,7 @@ def ritase(versions: pd.DataFrame, allowed: list[str]) -> pd.DataFrame:
         return imported
     d0, d1 = max(min(versions["month"]), cut), F.month_end(max(versions["month"]))
     hourly = _hourly_ritase(tuple(sites), d0, d1, stamp) if d0 <= d1 else None
-    return H.official_ritase(imported, hourly, cut)
+    return H.official_ritase(imported, hourly.drop(columns="approved") if hourly is not None else None, cut)
 
 
 def _version_key(versions: pd.DataFrame) -> tuple:
@@ -125,12 +134,14 @@ def _unit_options(key: tuple, allowed: tuple, d0: dt.date, d1: dt.date) -> pd.Da
 
 @st.cache_resource(ttl=600, max_entries=8, show_spinner=False)
 def _load(key: tuple, allowed_sites: tuple, a: dt.date, b: dt.date, weeks: tuple, shift: tuple, types: tuple,
-          models: tuple, units: tuple, stamp: str) -> tuple | None:
+          models: tuple, units: tuple, stamp: str, fill: tuple = ()) -> tuple | None:
     """Filtered frames of one filter selection, so a rerun without a filter change costs nothing. `stamp` changes with
-    every Hourly Production save and cutover change."""
+    every Hourly Production save and cutover change. `fill`: sites whose approved Hourly Production fills the dates
+    without Production Data (ritase only; the other tables stay as published)."""
     versions, allowed = _key_frame(key), list(allowed_sites)
     ev = scope_filter(combine("events", versions), allowed)
-    if ev.empty:
+    rit = ritase(versions, allowed, (fill, a, b) if fill else None)
+    if ev.empty and (not fill or rit.empty):
         return None
 
     def by_date(df, col="date", shift_col="shift"):
@@ -160,7 +171,7 @@ def _load(key: tuple, allowed_sites: tuple, a: dt.date, b: dt.date, weeks: tuple
     # a stoppage belongs to the day and shift it started in, so MTBS/MTTR follow the same filters as the hours
     return (by_unit(by_date(ev)),
             by_unit(by_date(scope_filter(combine("stoppages", versions), allowed), "start_date", "start_shift")),
-            by_date(ritase(versions, allowed)),
+            by_date(rit),
             by_date(scope_filter(combine("coal", versions), allowed)),
             by_unit(by_date(scope_filter(combine("fuel", versions), allowed))),
             by_date(scope_filter(combine("receipt", versions), allowed), shift_col="-"))  # deliveries: no shift
@@ -209,6 +220,7 @@ class Ctx:
     prev_range: tuple | None = None
     plan_hidden: bool = False              # Shift or Week filter on: the plan covers whole days of the whole period
     unit_filtered: bool = False            # Type, Model or Unit filter on: fuel follows it, ritase does not
+    hourly_days: list = field(default_factory=list)   # dates whose ritase comes from approved Hourly Production
 
     @property
     def single_month(self) -> bool:
@@ -280,9 +292,11 @@ class Loaded:
     receipt: pd.DataFrame
 
 
-def context(page: str, unit_filter: bool = True, title: str | None = None) -> Ctx:
+def context(page: str, unit_filter: bool = True, title: str | None = None, hourly_fill: bool = False) -> Ctx:
     """Page guard + filter bar + filtered PUBLISHED data. `title` is shown when the page stops early (no data),
-    so an empty page still says where the user is; otherwise the page shows its own title below the filters."""
+    so an empty page still says where the user is; otherwise the page shows its own title below the filters.
+    `hourly_fill`: pages built on ritase only (OB, coal) also show the approved Hourly Production of the dates that
+    have no Production Data yet, so the date range runs up to the last approved shift (core.hourly.ritase_with_fill)."""
 
     def halt(show, msg: str) -> None:
         if title:
@@ -319,6 +333,12 @@ def context(page: str, unit_filter: bool = True, title: str | None = None) -> Ct
     anchor, last_complete = _freshness(_version_key(latest), tuple(allowed))
     anchor = anchor or F.month_end(months_avail[-1])
     first = months_avail[0]
+    fill_sites = tuple(sorted(set(sel) & set(allowed))) if hourly_fill else ()
+    if fill_sites:
+        with session_scope() as s:
+            h_last = repo.hourly_last_date(s, list(fill_sites), repo.hourly_cutover(s))
+        if h_last and h_last > anchor:
+            anchor = last_complete = h_last      # an approved shift day counts as a complete day
 
     if st.session_state.get("f_period") not in F.PRESETS:
         st.session_state["f_period"] = F.DEFAULT_PRESET
@@ -379,10 +399,10 @@ def context(page: str, unit_filter: bool = True, title: str | None = None) -> Ct
 
     def load(a: dt.date, b: dt.date) -> Loaded | None:
         avail_set = set(months_avail)
-        months = [mo for mo in F.months_between(a, b) if mo in avail_set]
+        months = [mo for mo in F.months_between(a, b) if mo in avail_set or fill_sites]
         versions = mine[mine["month"].isin(months)]
         frames = _load(_version_key(versions), tuple(allowed), a, b, tuple(weeks), tuple(sorted(shift)), tuple(types),
-                       tuple(models), tuple(units), stamp)
+                       tuple(models), tuple(units), stamp, fill_sites)
         return Loaded(versions, months, *[f.copy(deep=False) for f in frames]) if frames else None
 
     cur = load(d0, d1)
@@ -398,7 +418,7 @@ def context(page: str, unit_filter: bool = True, title: str | None = None) -> Ct
     c = Ctx(user, allowed, sel, F.month_start(d1), pub, cur.versions, cur.ev, cur.st, cur.rit, cur.coal, cur.fuel,
             cur.receipt, d0, d1, months=cur.months, anchor=anchor, last_complete=last_complete, preset=preset,
             compare=cmp_on, prev=prev, prev_range=prev_rng, plan_hidden=bool(weeks) or len(shift) < 2,
-            unit_filtered=bool(types or models or units))
+            unit_filtered=bool(types or models or units), hourly_days=_fill_days(cur.rit))
     coverage(c)
     return c
 
@@ -446,6 +466,38 @@ def _actions(bar, user, active: list[str] | None = None) -> None:
         st.rerun()
 
 
+def coal_estimate(c: Ctx) -> pd.DataFrame:
+    """CG trips filled in from approved Hourly production (trips × load, in t) for the site × dates without
+    weighbridge tickets: the provisional coal of those days. Ritase columns; empty when there is none."""
+    from core.hourly import FILL
+    r = c.rit
+    if r.empty or "source" not in r:
+        return r.iloc[:0]
+    est = r[(r["material_group"] == "CG") & (r["source"] == FILL)]
+    if len(c.coal) and len(est):        # per site × date: one site's tickets do not hide another site's day
+        have = pd.MultiIndex.from_frame(c.coal[["site", "date"]])
+        est = est[~pd.MultiIndex.from_frame(est[["site", "date"]]).isin(have)]
+    return est
+
+
+def _fill_days(rit: pd.DataFrame) -> list:
+    from core.hourly import FILL
+    if rit.empty or "source" not in rit:
+        return []
+    return sorted(rit.loc[rit["source"] == FILL, "date"].unique())
+
+
+def _day_spans(days: list) -> str:
+    """[1, 2, 3, 5 Dec] → '1–3 Dec, 5 Dec' (consecutive dates joined)."""
+    spans, start = [], None
+    for i, d in enumerate(days):
+        start = start or d
+        if i + 1 == len(days) or (days[i + 1] - d).days != 1:
+            spans.append(F.range_label(start, d))
+            start = None
+    return ", ".join(spans)
+
+
 def coverage(c: Ctx) -> None:
     """One muted line above the page title: which sites and dates, how fresh, when approved."""
     approved = pd.to_datetime(c.versions["reviewed_at"]).max() if len(c.versions) else None
@@ -458,6 +510,9 @@ def coverage(c: Ctx) -> None:
         parts.append(fresh)
     if approved is not None and pd.notna(approved):
         parts.append(f"approved {approved.tz_convert(WIB):%d %b %H:%M}")
+    if c.hourly_days:
+        parts.append(f"<b>{html.escape(_day_spans(c.hourly_days))} from Hourly production</b> (approved shifts, "
+                     "provisional until Production Data is approved)")
     if c.compare and c.prev_range:
         parts.append(f"compared with {F.range_label(*c.prev_range)}" if c.prev is not None
                      else f"no published data to compare for {F.range_label(*c.prev_range)}")

@@ -11,7 +11,7 @@ from core.periods import weighted, weighted_by
 from core.ui import excel_download, fmt_num
 from core.validate import HOUR_SLOTS
 
-c = dash.context("production_ob", unit_filter=False, title="OB production")
+c = dash.context("production_ob", unit_filter=False, title="OB production", hourly_fill=True)
 st.title("OB production")
 st.caption("Overburden volume (BCM) against plan, per day and per fleet.")
 ob = c.rit[c.rit["material_group"] == "OB"] if len(c.rit) else c.rit
@@ -48,13 +48,16 @@ r[5].metric("Haul distance", f"{fmt_num(weighted(ob, 'dist_h'))} m H", f"{fmt_nu
             delta_color="off", help="Trip-weighted horizontal and vertical distance")
 
 fig = go.Figure()
+fill = set(c.hourly_days)
 sh = ob.groupby(["date", "shift"])["volume"].sum().unstack(fill_value=0)
 for s_, col in (("DS", T.ACCENT), ("NS", "#A8861F")):
     if s_ in sh:
-        fig.add_bar(x=sh.index, y=sh[s_], name=s_, marker_color=col)
+        fig.add_bar(x=sh.index, y=sh[s_], name=s_, marker_color=col,   # hatched: from Hourly production
+                    marker_pattern_shape=["/" if d in fill else "" for d in sh.index])
 if plan.notna().any():
     fig.add_scatter(x=plan.index, y=plan.values, name="Plan", line=dict(color=T.IDLE, dash="dash"))
-fig.update_layout(title="Daily OB by shift (BCM)", barmode="stack")
+fig.update_layout(title="Daily OB by shift (BCM)" + (" · hatched: from Hourly production" if fill else ""),
+                  barmode="stack")
 dash.plot(fig)
 
 a, b = st.columns(2)

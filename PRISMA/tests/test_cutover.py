@@ -55,3 +55,44 @@ def test_cutover_setting_and_hourly_ritase(db_session):
     s.commit()
     assert repo.hourly_cutover(s) is None
     assert len(tv._with_hourly(s, "WBK-BAU", _imported(19, 20), pd.Series([dt.date(2026, 9, 1)]))) == 2
+
+
+# ------------------------------------------------------------------ approved Hourly Production fills missing days
+def _hourly(days, approved=True, site="WBK-BAU", month=9) -> pd.DataFrame:
+    return pd.DataFrame([{"site": site, "date": dt.date(2026, month, d), "material_group": "OB", "rit": 2.0,
+                          "volume": 82.0, "approved": approved} for d in days], columns=[*H.RITASE_COLS, "approved"])
+
+
+def test_fill_days_without_production_data_with_approved_shifts_only():
+    hourly = pd.concat([_hourly((18, 19, 22)), _hourly((23,), approved=False)], ignore_index=True)
+    out = H.ritase_with_fill(_imported(18, 19), hourly, None)
+    by = out.groupby("date")["volume"].sum()
+    assert by.to_dict() == {dt.date(2026, 9, 18): 410, dt.date(2026, 9, 19): 410, dt.date(2026, 9, 22): 82}
+    assert out.loc[out["date"] == dt.date(2026, 9, 22), "source"].eq(H.FILL).all()
+    assert "approved" not in out and out.loc[out["date"] < dt.date(2026, 9, 22), "source"].isna().all()
+    # another site with no Production Data at all is filled too; no Production Data anywhere works as well
+    assert len(H.ritase_with_fill(_imported(18), _hourly((18,), site="WBK-MAS"), None)) == 2
+    assert H.ritase_with_fill(_imported()[:0], _hourly((1, 2), month=11), None)["volume"].sum() == 164
+
+
+def test_fill_keeps_the_cutover_rule():
+    hourly = pd.concat([_hourly((17,)), _hourly((21,), approved=False)], ignore_index=True)
+    out = H.ritase_with_fill(_imported(18), hourly, CUT)
+    # before the cutover: approved shift fills 17 Sep; from it on every saved shift counts (as official_ritase)
+    assert out.groupby("date")["volume"].sum().to_dict() == {dt.date(2026, 9, 17): 82, dt.date(2026, 9, 18): 410,
+                                                             dt.date(2026, 9, 21): 82}
+    assert out.loc[out["date"] == dt.date(2026, 9, 21), "source"].isna().all()
+
+
+def test_hourly_last_date_counts_approved_shifts(db_session):
+    s = db_session
+    rows = H.resolve(hauler_rows({"hauler": "WHT026", "r1": 4}), LF, TG, UNITS, OPS).rows
+    sh = repo.save_hourly(s, "WBK-BAU", CUT, "DS", "", rows, "op1")
+    s.commit()
+    assert repo.hourly_last_date(s, ["WBK-BAU"], None) is None                  # draft: not shown
+    assert repo.hourly_last_date(s, ["WBK-BAU"], CUT) == CUT                    # from the cutover on: any saved shift
+    assert not repo.hourly_ritase(s, ["WBK-BAU"], CUT, CUT)["approved"].any()
+    sh.status = "APPROVED"
+    s.commit()
+    assert repo.hourly_last_date(s, ["WBK-BAU"], None) == CUT
+    assert repo.hourly_ritase(s, ["WBK-BAU"], CUT, CUT)["approved"].all()

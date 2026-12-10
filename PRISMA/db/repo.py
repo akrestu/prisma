@@ -480,10 +480,26 @@ def hourly_cutover(s: Session):
 
 
 def hourly_ritase(s: Session, sites: list[str], d0, d1) -> pd.DataFrame:
-    """Hourly Production shifts of the sites between two dates in the columns of the ritase table."""
+    """Hourly Production shifts of the sites between two dates in the columns of the ritase table, plus `approved`
+    (the shift is APPROVED by the Site Manager)."""
     from core import hourly as H
     rows = hourly_range(s, sites, d0, d1) if sites else pd.DataFrame()
-    return H.as_ritase(H.to_long(rows)) if len(rows) else pd.DataFrame(columns=H.RITASE_COLS)
+    if rows.empty:
+        return pd.DataFrame(columns=[*H.RITASE_COLS, "approved"])
+    long = H.to_long(rows)
+    rit = H.as_ritase(long)
+    rit["approved"] = long.loc[long["rit"] > 0, "status"].eq("APPROVED").to_numpy()
+    return rit
+
+
+def hourly_last_date(s: Session, sites: list[str], cutover) -> object:
+    """Last production date the dashboards can show from Hourly Production: an APPROVED shift, or from the cutover
+    on any saved shift (core.hourly.ritase_with_fill). None when there is none."""
+    h = m.HourlyShift
+    if not sites:
+        return None
+    ok = h.status == "APPROVED" if cutover is None else or_(h.status == "APPROVED", h.date >= cutover)
+    return s.scalar(select(func.max(h.date)).where(h.site.in_(sites), ok))
 
 
 def workbook_ritase_after_cutover(s: Session, delete: bool = False) -> pd.DataFrame:
@@ -655,7 +671,7 @@ def recalc_hourly_targets(s: Session, site: str, d0, d1) -> dict[str, int]:
 def hourly_range(s: Session, sites: list[str], d0, d1) -> pd.DataFrame:
     """All hourly rows of the sites between two production dates, with their shift header."""
     r, h = m.HourlyRow, m.HourlyShift
-    return frame(s, select(h.site, h.date, h.shift, h.coordinator, h.updated_at, h.updated_by,
+    return frame(s, select(h.site, h.date, h.shift, h.coordinator, h.updated_at, h.updated_by, h.status,
                            *[getattr(r, c) for c in HOURLY_ROW_COLS])
                  .join(h, h.id == r.shift_id)
                  .where(h.site.in_(sites), h.date >= d0, h.date <= d1).order_by(h.date, h.shift, r.line))

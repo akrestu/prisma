@@ -130,7 +130,10 @@ def fleet_summary(prod: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     g = p.groupby(keys)
     out = g.agg(volume=("volume", "sum"), rit=("rit", "sum"), ready_h=("ready_h", "sum"), work_h=("work_h", "sum"),
                 units=("unit", "nunique"))
-    out["per_hour"] = out["volume"] / out["ready_h"].replace(0, np.nan)
+    # volume_h (when given): the volume of the days that have Ready hours, so days without Equipment Events (filled in
+    # from Hourly production) add volume and trips but do not raise the volume per hour
+    num = g["volume_h"].sum() if "volume_h" in p else out["volume"]
+    out["per_hour"] = num / out["ready_h"].replace(0, np.nan)
     out["dist_h"] = weighted_by(p, keys, "dist_h")
     out["dist_v"] = weighted_by(p, keys, "dist_v")
     return out if by else out.reset_index(drop=True)

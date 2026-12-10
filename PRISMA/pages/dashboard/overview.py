@@ -7,7 +7,7 @@ from core import dash, metrics
 from core import theme as T
 from core.ui import fmt_num, fmt_pct
 
-c = dash.context("overview", title="Overview")
+c = dash.context("overview", title="Overview", hourly_fill=True)
 st.title("Overview")
 st.caption("The month at a glance per site: production, equipment availability and fuel.")
 
@@ -16,7 +16,11 @@ rel = metrics.reliability(c.ev, c.st).iloc[0]
 t = dash.targets_for(c)
 pv = dash.headline(c.prev)
 ob = c.rit.loc[c.rit["material_group"] == "OB", "volume"].sum() if len(c.rit) else 0
-coal = c.coal["ton"].sum() if len(c.coal) else 0
+est = dash.coal_estimate(c)      # coal of days without weighbridge tickets, from approved Hourly production
+coal = (c.coal["ton"].sum() if len(c.coal) else 0) + est["volume"].sum()
+# fuel ratio: only OB of the days with Production Data (days from Hourly production have no fuel yet)
+ob_pd = (c.rit.loc[(c.rit["material_group"] == "OB") & c.rit.get("source", pd.Series(index=c.rit.index)).isna(),
+                   "volume"].sum() if len(c.rit) else 0)
 fuel = c.fuel["liters"].sum() if len(c.fuel) else 0
 top_down = (c.ev[c.ev["category"] == "D"].groupby("reason_text")["hours"].sum().sort_values(ascending=False)
             if len(c.ev) else None)
@@ -38,8 +42,9 @@ dash.kpi(r2[0], "OB (BCM)", ob, plan["ob_plan"].sum(min_count=1), "n", prev=pv.g
 dash.kpi(r2[1], "Coal (t)", coal, plan["coal_plan"].sum(min_count=1), "n1", prev=pv.get("coal"), no_target=no_target)
 dash.kpi(r2[2], "Fuel (L)", fuel, None, "n", higher_better=False, prev=pv.get("fuel"))
 # ritase has no unit filter: fuel of some units over the OB of all units would not be a ratio
-r2[3].metric("Fuel ratio", f"{fmt_num(fuel / ob, 2)} L/BCM" if ob and not c.unit_filtered else "—",
-             help="Not shown while a Type, Model or Unit filter is on." if c.unit_filtered else None)
+r2[3].metric("Fuel ratio", f"{fmt_num(fuel / ob_pd, 2)} L/BCM" if ob_pd and not c.unit_filtered else "—",
+             help="Not shown while a Type, Model or Unit filter is on." if c.unit_filtered else
+             "Fuel over the OB of the days with Production Data" if c.hourly_days else None)
 
 left, right = st.columns(2)
 with left:
@@ -57,10 +62,16 @@ with right:
     fig = go.Figure()
     if len(c.rit):
         o = c.rit[c.rit["material_group"] == "OB"].groupby("date")["volume"].sum()
-        fig.add_bar(x=o.index, y=o.values, name="OB (BCM)", marker_color=T.ACCENT)
+        fill = set(c.hourly_days)       # hatched: from Hourly production
+        fig.add_bar(x=o.index, y=o.values, name="OB (BCM)", marker_color=T.ACCENT,
+                    marker_pattern_shape=["/" if x in fill else "" for x in o.index])
     if len(c.coal):
         cc = c.coal.groupby("date")["ton"].sum()
         fig.add_scatter(x=cc.index, y=cc.values, name="Coal (t)", yaxis="y2", line=dict(color=T.READY, width=3))
+    if len(est):
+        ce = est.groupby("date")["volume"].sum()
+        fig.add_scatter(x=ce.index, y=ce.values, name="Coal (t, from Hourly production)", yaxis="y2",
+                        line=dict(color=T.READY, width=3, dash="dot"))
     if plan["ob_plan"].notna().any():
         fig.add_scatter(x=plan["date"], y=plan["ob_plan"], name="OB plan", line=dict(color=T.IDLE, dash="dash"))
     fig.update_layout(title="Daily production", yaxis2=dict(overlaying="y", side="right", title="t"))
@@ -70,8 +81,11 @@ st.subheader("By site")
 b = metrics.availability(metrics.time_buckets(c.ev, ["site"]))
 rs = metrics.reliability(c.ev, c.st, ["site"])
 obs = c.rit[c.rit["material_group"] == "OB"].groupby("site")["volume"].sum() if len(c.rit) else pd.Series(dtype=float)
-cs = c.coal.groupby("site")["ton"].sum() if len(c.coal) else pd.Series(dtype=float)
+cs = pd.concat([c.coal.groupby("site")["ton"].sum() if len(c.coal) else pd.Series(dtype=float),
+                est.groupby("site")["volume"].sum()]).groupby(level=0).sum()
 fs = c.fuel.groupby("site")["liters"].sum() if len(c.fuel) else pd.Series(dtype=float)
+b = b.reindex(b.index.union(obs.index).union(cs.index))   # a site with Hourly production only still gets a row
+rs = rs.reindex(b.index)
 tab = pd.DataFrame({"PA": b["PA"].map(fmt_pct), "UoA": b["UoA"].map(fmt_pct), "MA": b["MA"].map(fmt_pct),
                     "MTBS (hrs)": rs["MTBS"].map(lambda v: fmt_num(v, 1)),
                     "MTTR (hrs)": rs["MTTR"].map(lambda v: fmt_num(v, 1)),

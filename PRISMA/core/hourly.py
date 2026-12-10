@@ -496,6 +496,30 @@ def official_ritase(imported: pd.DataFrame, hourly: pd.DataFrame, cutover: dt.da
     return pd.concat(parts, ignore_index=True)
 
 
+FILL = "hourly"   # `source` of ritase rows filled in from Hourly Production (no Production Data for that site × date)
+
+
+def ritase_with_fill(imported: pd.DataFrame, hourly: pd.DataFrame | None, cutover: dt.date | None) -> pd.DataFrame:
+    """official_ritase, then every site × date before the cutover (or any date without one) that has no Production
+    Data ritase takes the trips of its APPROVED Hourly Production shifts, marked source = FILL. Production Data always
+    wins for a site × date it covers, so a later upload replaces the filled days and nothing is counted twice.
+    `hourly` carries an `approved` column (repo.hourly_ritase)."""
+    base = official_ritase(imported, hourly.drop(columns="approved", errors="ignore") if hourly is not None
+                           else None, cutover)
+    if hourly is None or hourly.empty:
+        return base
+    h = hourly[hourly["approved"].astype(bool)] if "approved" in hourly else hourly.iloc[:0]
+    if cutover is not None:
+        h = h[h["date"] < cutover]
+    if len(imported) and len(h):
+        have = pd.MultiIndex.from_frame(imported[["site", "date"]])
+        h = h[~pd.MultiIndex.from_frame(h[["site", "date"]]).isin(have)]
+    if h.empty:
+        return base
+    fill = h.drop(columns="approved").assign(source=FILL)
+    return pd.concat([base, fill], ignore_index=True) if len(base) else fill.reset_index(drop=True)
+
+
 # ------------------------------------------------------------------ Excel template (one shift per file)
 def _label(nrp, names: dict) -> str | None:
     nrp = nrp_of(nrp)

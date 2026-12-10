@@ -9,6 +9,7 @@ import streamlit as st
 from core import dash
 from core import prod_target as PT
 from core import theme as T
+from core.hourly import FILL
 from core.periods import (
     PERIOD_LABEL,
     PERIODS,
@@ -25,7 +26,7 @@ from core.ui import excel_download, fmt_num
 from db import repo
 from db.engine import session_scope
 
-c = dash.context("loader_fleet", unit_filter=False, title="Loader & hauler productivity")
+c = dash.context("loader_fleet", unit_filter=False, title="Loader & hauler productivity", hourly_fill=True)
 st.title("Loader & hauler productivity")
 st.caption("Productivity of each loader and its haulers against target.")
 
@@ -58,17 +59,29 @@ with st.spinner(f"Calculating {group} productivity ({PERIOD_LABEL[period].lower(
         st.stop()
 
     rit = with_week(rit)
+    # days filled in from Hourly production have trips but no Equipment Events (no Ready hours)
+    filled = rit["source"].eq(FILL) if "source" in rit else pd.Series(False, index=rit.index)
     if period == "hourly":
         evb = split_hourly(ev)
         key = ["hour_slot"]
+        rit = rit[~filled]       # an hour slot sums many days: leave out the days without hours
+        if rit[rit["material_group"] == group].empty:
+            st.info(f"The hourly profile needs Ready hours from Production Data; the {group} trips of these dates "
+                    "come from Hourly production only. Pick **Daily** to see their volume.")
+            st.stop()
     else:
         evb = ev
         key = ["date"]
     # productivity per unit per base key (hour slot or date), then rolled up to the chosen period
     ld = productivity(rit, evb, "loader", key, group)
     hl = productivity(rit, evb, "hauler", key, group)
-    for df in (ld, hl):
+    fill_keys = (set(zip(rit.loc[filled, "loader"], rit.loc[filled, "date"], strict=True)),
+                 set(zip(rit.loc[filled, "hauler"], rit.loc[filled, "date"], strict=True))) if period != "hourly" else (set(), set())
+    for df, fk in ((ld, fill_keys[0]), (hl, fill_keys[1])):
         if len(df):
+            # volume_h: volume of the unit-days with Ready hours, the numerator of every per-hour figure
+            has_h = [(u, d) not in fk for u, d in zip(df["unit"], df[key[0]], strict=True)]
+            df["volume_h"], df["rit_h"] = df["volume"].where(has_h, 0.0), df["rit"].where(has_h, 0.0)
             if period == "hourly":
                 df["bucket"] = df["hour_slot"]
             else:
@@ -111,7 +124,7 @@ def fleet_target(df: pd.DataFrame, role: str) -> float | None:
 
 
 tgt_l, tgt_h = fleet_target(ld, "loader"), fleet_target(hl, "hauler")
-best = ld.groupby("unit").agg(v=("volume", "sum"), h=("ready_h", "sum"))
+best = ld.groupby("unit").agg(v=("volume_h", "sum"), h=("ready_h", "sum"))
 best = (best["v"] / best["h"].where(best["h"] > 0)).dropna().sort_values(ascending=False)
 dash.summary(f"Loaders move {fmt_num(tot_l['per_hour'].iloc[0], 1)} {unit} per Ready hour and haulers "
              f"{fmt_num(tot_h['per_hour'].iloc[0], 1)} {unit}",
@@ -157,13 +170,14 @@ def unit_table(df: pd.DataFrame, role: str, per_bucket: bool = False) -> pd.Data
     """One row per unit (total of the selected dates) or, with `per_bucket`, per unit and hour/day/week/month/year."""
     by = ["unit", "bucket"] if per_bucket else ["unit"]
     g = df.groupby(by).agg(model=("model", "first"), volume=("volume", "sum"), trips=("rit", "sum"),
-                           ready_h=("ready_h", "sum"), work_h=("work_h", "sum"))
+                           ready_h=("ready_h", "sum"), work_h=("work_h", "sum"), volume_h=("volume_h", "sum"),
+                           rit_h=("rit_h", "sum"))
     w = df.assign(wh=df["dist_h"] * df["rit"], wv=df["dist_v"] * df["rit"]).groupby(by)[["wh", "wv"]].sum()
-    g["per_hour"] = g["volume"] / g["ready_h"].where(g["ready_h"] > 0)
-    g["per_hour_work"] = g["volume"] / g["work_h"].where(g["work_h"] > 0)
-    g["trips_per_hour"] = g["trips"] / g["ready_h"].where(g["ready_h"] > 0)
+    g["per_hour"] = g["volume_h"] / g["ready_h"].where(g["ready_h"] > 0)
+    g["per_hour_work"] = g["volume_h"] / g["work_h"].where(g["work_h"] > 0)
+    g["trips_per_hour"] = g["rit_h"] / g["ready_h"].where(g["ready_h"] > 0)
     g["dist_h"], g["dist_v"] = w["wh"] / g["trips"], w["wv"] / g["trips"]
-    g = g.reset_index()
+    g = g.drop(columns=["volume_h", "rit_h"]).reset_index()
     g["target"] = [target_of(role, mo, unit_site[role].get(un)) for un, mo in zip(g["unit"], g["model"], strict=True)]
     g["ach"] = g["per_hour"] / g["target"]
     if per_bucket:
@@ -205,7 +219,7 @@ with t1:
         excel_download(show, f"loader_productivity_{group}_{period}.xlsx", key="dl_ld")
 with t2:
     th = unit_table(hl, "hauler", per_bucket)
-    mdl = hl.groupby("model").agg(volume=("volume", "sum"), ready_h=("ready_h", "sum"), rit=("rit", "sum")).reset_index()
+    mdl = hl.groupby("model").agg(volume=("volume_h", "sum"), ready_h=("ready_h", "sum"), rit=("rit", "sum")).reset_index()
     mdl["per_hour"] = mdl["volume"] / mdl["ready_h"].where(mdl["ready_h"] > 0)
     a, b = st.columns([1, 1.6])
     with a:
@@ -218,6 +232,7 @@ with t2:
 st.caption(f"Targets: productivity target per model of each unit's site, {PT.BASIS_LABEL[basis].lower()}"
            f"{' (client where empty)' if basis == 'internal' else ''} "
            "(Setup → Productivity targets); a model without a target has none. "
-           "Ready hours come from the Equipment Events sheet. A unit working on both OB and CG in the same "
+           "Ready hours come from the Equipment Events sheet; days taken from Hourly production have none yet, so "
+           "they add volume, trips and distance but not to the per-hour figures. A unit working on both OB and CG in the same "
            f"{'hour' if period == 'hourly' else 'day'} has its hours shared by its trip share. "
            "Distances are averages weighted by trips.")
