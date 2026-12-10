@@ -209,8 +209,14 @@ with t_imp:
                 st.warning(f"{len(crit)} month(s) with critical findings. Sites with critical findings are never "
                            "auto-approved and wait for Site Manager approval. Fixing the file first is better.")
             # A file may only write the sites this user is scoped to (or unknown codes only an Admin may create).
-            scope = set(sites) | {UNMAPPED}
-            foreign = [] if user.is_admin else sorted({c for r in chosen for c in r.parsed.sites} - scope)
+            # Rows without a site (UNMAPPED) are an Admin's to submit: for anyone else they are left out.
+            scope = set(sites) - {UNMAPPED}
+            foreign = [] if user.is_admin else sorted({c for r in chosen for c in r.parsed.sites} - scope - {UNMAPPED})
+            unmapped = [] if user.is_admin else [r for r in chosen if UNMAPPED in r.parsed.sites]
+            if unmapped:
+                st.warning(f"{', '.join(f'{r.month:%b %Y}' for r in unmapped)}: rows of units without a site "
+                           "(UNMAPPED) are not submitted. Give those units a site in Unit Population, or ask an "
+                           "Admin to upload them.")
             if foreign:
                 st.error(f"This file has data for site(s) outside your access: {', '.join(foreign)}. "
                          "Remove those rows, or ask an Admin to upload it (or to add the site to your account).")

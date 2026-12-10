@@ -21,7 +21,7 @@ PRESETS: dict[str, str] = {
     "ytd": "Year to date",
     "custom": "Custom range",
 }
-DEFAULT_PRESET = "mtd"
+DEFAULT_PRESET = "custom"   # opens as a custom range: 1st of this month to today (default_range)
 CALENDAR = {"today", "yesterday", "this_week", "last_week"}   # follow today's date, not the data
 # session/widget keys → URL parameter names; list values are comma-separated in the URL
 FIELDS = {"f_site": "site", "f_period": "period", "f_week": "week", "f_shift": "shift", "f_type": "type",
@@ -38,10 +38,16 @@ def month_end(d: dt.date) -> dt.date:
     return nxt - dt.timedelta(days=1)
 
 
+def default_range(today: dt.date) -> tuple[dt.date, dt.date]:
+    """The custom range the dashboards open with: the 1st of this month up to today."""
+    return month_start(today), today
+
+
 def preset_range(key: str, anchor: dt.date, first: dt.date, last_complete: dt.date | None = None,
                  custom: tuple[dt.date, dt.date] | None = None,
                  today: dt.date | None = None) -> tuple[dt.date, dt.date]:
-    """(from, to) for a preset, clamped to the data that exists [first, anchor]. Calendar presets are not clamped."""
+    """(from, to) for a preset, clamped to the data that exists [first, anchor]. Calendar presets are not clamped;
+    a custom range may run up to today (days without data yet are simply empty)."""
     if key in CALENDAR:
         t = today or anchor
         monday = t - dt.timedelta(days=t.weekday())
@@ -61,7 +67,8 @@ def preset_range(key: str, anchor: dt.date, first: dt.date, last_complete: dt.da
         d0, d1 = sorted(custom)
     else:                                              # mtd and anything unknown
         d0, d1 = month_start(anchor), anchor
-    d0, d1 = max(d0, first), min(d1, anchor)
+    last = max(anchor, today) if key == "custom" and custom and today else anchor
+    d0, d1 = max(d0, first), min(d1, last)
     if d0 > d1:                                        # e.g. "last month" when only this month exists
         d0 = d1 = anchor
     return d0, d1

@@ -4,6 +4,8 @@ import streamlit as st
 
 from auth.access import ADMIN, DATA_OFFICER, SITE_MANAGER, can_review
 from core import dash
+from core import filters as F
+from core.config import today_wib
 from core import ingest as ing
 from core.ui import excel_bytes, fmt_num, require, sites_for
 from db import repo
@@ -97,7 +99,10 @@ f1, f2, f3 = st.columns([1.3, 1, 1.7])
 d0 = d1 = None
 bounds = _dates(table, key_versions)
 if bounds:
-    rng = f1.date_input("Dates", bounds, min_value=bounds[0], max_value=bounds[1], key=f"dx_dates_{table}_{label}")
+    # opens on the 1st of this month to today, within the data; the whole span when this month has no rows
+    m0, m1 = F.default_range(today_wib())
+    start = (max(m0, bounds[0]), min(m1, bounds[1])) if m0 <= bounds[1] and m1 >= bounds[0] else bounds
+    rng = f1.date_input("Dates", start, min_value=bounds[0], max_value=bounds[1], key=f"dx_dates_{table}_{label}")
     if isinstance(rng, (tuple, list)) and len(rng) == 2:
         d0, d1 = rng
 units = f2.text_input("Unit ID", key="dx_unit", placeholder="e.g. WEX019").strip()

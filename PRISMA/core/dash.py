@@ -349,10 +349,13 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
     custom = None
     if preset == "custom":
         rng = st.session_state.get("f_range")
+        today = today_wib()
+        last = max(anchor, today)       # a custom range may run up to today, past the latest uploaded data
         # one date = the user is between the two clicks of the range picker: keep it, or the second click is lost
-        if not (isinstance(rng, (list, tuple)) and 1 <= len(rng) <= 2) or any(d < first or d > anchor for d in rng):
-            st.session_state["f_range"] = F.preset_range("mtd", anchor, first)
-        picked = r[2].date_input("From – to", min_value=first, max_value=anchor, key="f_range", format="DD/MM/YYYY",
+        if not (isinstance(rng, (list, tuple)) and 1 <= len(rng) <= 2) or any(d < first or d > last for d in rng):
+            d0_, d1_ = F.default_range(today)       # default: the 1st of this month to today
+            st.session_state["f_range"] = (max(d0_, first), d1_)
+        picked = r[2].date_input("From – to", min_value=first, max_value=last, key="f_range", format="DD/MM/YYYY",
                                  label_visibility="collapsed")
         custom = tuple(picked) if isinstance(picked, (list, tuple)) and len(picked) == 2 else None
     d0, d1 = F.preset_range(preset, anchor, first, last_complete, custom, today=today_wib())
@@ -463,7 +466,7 @@ def _actions(share, reset) -> None:
         q = urlencode(F.to_query({k: st.session_state.get(k) for k in (*F.FIELDS, "f_range")}), safe=",")
         st.code(f"{base}?{q}" if q else base, language=None, wrap_lines=True)
     if reset.button(":material/restart_alt:", key="flt_reset", width="stretch",
-                    help="Reset filters: all sites, month to date"):
+                    help="Reset filters: all sites, from the 1st of this month to today"):
         for k in (*F.FIELDS, "f_range"):
             st.session_state.pop(k, None)
         st.session_state["_flt"] = {}

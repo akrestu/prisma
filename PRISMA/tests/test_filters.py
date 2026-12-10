@@ -78,3 +78,14 @@ def test_compare_flag_round_trips():
     assert F.to_query({"f_cmp": True})["cmp"] == "1" and "cmp" not in F.to_query({"f_cmp": False})
     assert F.from_query({"cmp": "1"})["f_cmp"] is True
     assert F.from_saved({"f_period": "gone"}) == {}
+
+
+def test_default_is_a_custom_range_from_the_first_of_the_month_to_today():
+    assert F.DEFAULT_PRESET == "custom"
+    assert F.default_range(D(2026, 12, 10)) == (D(2026, 12, 1), D(2026, 12, 10))
+    # a custom range may run past the latest data up to today, never past today
+    today = D(2026, 9, 26)
+    assert F.preset_range("custom", ANCHOR, FIRST, LAST_COMPLETE, (D(2026, 9, 1), today), today=today) \
+        == (D(2026, 9, 1), today)
+    assert F.preset_range("custom", ANCHOR, FIRST, LAST_COMPLETE, (D(2026, 9, 1), D(2026, 10, 5)), today=today) \
+        == (D(2026, 9, 1), today)

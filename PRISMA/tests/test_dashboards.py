@@ -41,6 +41,7 @@ def run(page, user):
     folder = "dashboard" if page in DASHBOARDS else "admin"
     at = AppTest.from_file(str(APP_DIR / f"pages/{folder}/{page}.py"), default_timeout=180)
     at.session_state["user"] = user
+    at.session_state["f_period"] = "mtd"   # figures of the test data month, not the default (this month)
     at.run()
     return at
 
@@ -252,6 +253,7 @@ def test_ob_production_opens_on_a_range_across_months(world):
     _earlier_month(world)
     at = AppTest.from_file(str(APP_DIR / "pages/dashboard/production_ob.py"), default_timeout=180)
     at.session_state["user"] = load_user(world, "adm")
+    at.session_state["f_period"] = "mtd"   # figures of the test data month, not the default (this month)
     at.query_params["site"] = "WBK-BAU"
     at.query_params["period"] = "ytd"
     at.run()
@@ -264,6 +266,7 @@ def test_plan_target_is_hidden_with_shift_or_week_filter(world):
     world.commit()
     at = AppTest.from_file(str(APP_DIR / "pages/dashboard/overview.py"), default_timeout=180)
     at.session_state["user"] = load_user(world, "adm")
+    at.session_state["f_period"] = "mtd"   # figures of the test data month, not the default (this month)
     at.query_params["site"] = "WBK-BAU"
     at.run()
     card = lambda: next(x for x in at.metric if x.label == "OB (BCM)")  # noqa: E731
@@ -280,6 +283,7 @@ def test_plan_target_is_hidden_with_shift_or_week_filter(world):
 def test_fuel_ratio_not_shown_with_a_unit_filter(world):
     at = AppTest.from_file(str(APP_DIR / "pages/dashboard/overview.py"), default_timeout=180)
     at.session_state["user"] = load_user(world, "adm")
+    at.session_state["f_period"] = "mtd"   # figures of the test data month, not the default (this month)
     at.run()
     ratio = lambda: next(x for x in at.metric if x.label == "Fuel ratio").value  # noqa: E731
     assert "L/BCM" in ratio()
