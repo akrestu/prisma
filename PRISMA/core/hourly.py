@@ -497,6 +497,7 @@ def official_ritase(imported: pd.DataFrame, hourly: pd.DataFrame, cutover: dt.da
 
 
 FILL = "hourly"   # `source` of ritase rows filled in from Hourly Production (no Production Data for that site × date)
+CUTOVER = "cutover"   # `source` of Hourly Production rows that are the official ritase (on or after the cutover)
 
 
 def ritase_with_fill(imported: pd.DataFrame, hourly: pd.DataFrame | None, cutover: dt.date | None) -> pd.DataFrame:
@@ -504,8 +505,9 @@ def ritase_with_fill(imported: pd.DataFrame, hourly: pd.DataFrame | None, cutove
     Data ritase takes the trips of its APPROVED Hourly Production shifts, marked source = FILL. Production Data always
     wins for a site × date it covers, so a later upload replaces the filled days and nothing is counted twice.
     `hourly` carries an `approved` column (repo.hourly_ritase)."""
-    base = official_ritase(imported, hourly.drop(columns="approved", errors="ignore") if hourly is not None
-                           else None, cutover)
+    # every Hourly Production row carries its source, so pages can tell it from Production Data (fuel ratio, coal)
+    base = official_ritase(imported, hourly.drop(columns="approved", errors="ignore").assign(source=CUTOVER)
+                           if hourly is not None and len(hourly) else None, cutover)
     if hourly is None or hourly.empty:
         return base
     h = hourly[hourly["approved"].astype(bool)] if "approved" in hourly else hourly.iloc[:0]

@@ -220,7 +220,8 @@ class Ctx:
     prev_range: tuple | None = None
     plan_hidden: bool = False              # Shift or Week filter on: the plan covers whole days of the whole period
     unit_filtered: bool = False            # Type, Model or Unit filter on: fuel follows it, ritase does not
-    hourly_days: list = field(default_factory=list)   # dates whose ritase comes from approved Hourly Production
+    hourly_days: list = field(default_factory=list)
+    active: list = field(default_factory=list)       # extra filters that are on (Week, shift, type, model, unit)   # dates whose ritase comes from approved Hourly Production
 
     @property
     def single_month(self) -> bool:
@@ -317,13 +318,14 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
         halt(st.info, msg)
     _seed_filters(user)
 
-    bar = st.container(border=True)
-    r = bar.columns([2.2, 1.6, 1.9, 1.2, 0.9], vertical_alignment="bottom")   # wide enough for "Compare"
+    # one compact row: sites · period · dates · More (extra filters, compare) · share · reset
+    r = st.columns([3, 1.6, 1.9, 0.9, 0.42, 0.42], gap="small", vertical_alignment="center")
+    note = st.empty()       # a short notice under the row (period moved to the latest data)
     avail = sorted(pub["site"].unique())
     _valid("f_site", avail)
     if not st.session_state.get("f_site"):
         st.session_state["f_site"] = [x for x in avail if x != UNMAPPED] or avail
-    sel = r[0].multiselect("Site", avail, key="f_site")
+    sel = r[0].multiselect("Site", avail, key="f_site", placeholder="Choose sites", label_visibility="collapsed")
     if not sel:
         halt(st.warning, "Select at least one site.")
 
@@ -343,15 +345,15 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
     if st.session_state.get("f_period") not in F.PRESETS:
         st.session_state["f_period"] = F.DEFAULT_PRESET
     preset = r[1].selectbox("Period", list(F.PRESETS), format_func=F.PRESETS.get, key="f_period",
-                            help="Today / yesterday / weeks follow today's date. The others count back from "
-                                 "the last date that has published data.")
+                            label_visibility="collapsed")
     custom = None
     if preset == "custom":
         rng = st.session_state.get("f_range")
         # one date = the user is between the two clicks of the range picker: keep it, or the second click is lost
         if not (isinstance(rng, (list, tuple)) and 1 <= len(rng) <= 2) or any(d < first or d > anchor for d in rng):
             st.session_state["f_range"] = F.preset_range("mtd", anchor, first)
-        picked = r[2].date_input("From – to", min_value=first, max_value=anchor, key="f_range", format="DD/MM/YYYY")
+        picked = r[2].date_input("From – to", min_value=first, max_value=anchor, key="f_range", format="DD/MM/YYYY",
+                                 label_visibility="collapsed")
         custom = tuple(picked) if isinstance(picked, (list, tuple)) and len(picked) == 2 else None
     d0, d1 = F.preset_range(preset, anchor, first, last_complete, custom, today=today_wib())
     moved = None
@@ -367,35 +369,37 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
     if preset != "custom":
         # a keyed widget keeps its first value: set it every run so the label follows the dates shown
         st.session_state["f_range_label"] = F.range_label(d0, d1)
-        r[2].text_input("From – to", disabled=True, key="f_range_label")
-    cmp_on = r[3].toggle("Compare", key="f_cmp", help="Show the change against the previous period on the KPI cards")
+        r[2].text_input("From – to", disabled=True, key="f_range_label", label_visibility="collapsed")
 
     options = None
     if unit_filter:
         options = _unit_options(_version_key(mine[mine["month"].isin(F.months_between(d0, d1))]), tuple(allowed), d0, d1)
-    with r[4].popover("More", icon=":material/tune:", width="stretch"):
-        _more_filters(options)
     weeks = st.session_state.get("f_week") or []
     shift = st.session_state.get("f_shift") or ["DS", "NS"]
-    extra = [f"Week {', '.join(w[-1] for w in weeks)}" if weeks else "", shift[0] if len(shift) == 1 else ""]
+    types = (st.session_state.get("f_type") or []) if unit_filter else []
+    models = (st.session_state.get("f_model") or []) if unit_filter else []
+    units = (st.session_state.get("f_unit") or []) if unit_filter else []
+    extra = [x for x in (f"Week {', '.join(w[-1] for w in weeks)}" if weeks else "",
+                         shift[0] if len(shift) == 1 else "",
+                         f"{len(types)} type(s)" if types else "", f"{len(models)} model(s)" if models else "",
+                         f"{len(units)} unit(s)" if units else "") if x]
+    n_more = len(extra) + bool(st.session_state.get("f_cmp"))
+    with r[3].popover(f"More · {n_more}" if n_more else "More", icon=":material/tune:", width="stretch",
+                      help="Week, shift and unit filters; compare with the previous period"):
+        cmp_on = st.toggle("Compare with previous period", key="f_cmp",
+                           help="Show the change against the previous period on the KPI cards")
+        _more_filters(options)
+    _actions(r[4], r[5])
 
     if moved:
-        bar.caption(f":material/info: No published data for **{F.PRESETS[preset].lower()}** "
-                    f"({F.range_label(*moved)}) yet: showing the latest data, **{F.range_label(d0, d1)}**.")
+        note.caption(f":material/info: No published data for **{F.PRESETS[preset].lower()}** "
+                     f"({F.range_label(*moved)}) yet: showing the latest data, **{F.range_label(d0, d1)}**.")
     if d0 > anchor or d1 < first:
-        _actions(bar, user)
         halt(st.info, f"No published data for **{F.PRESETS[preset].lower()}** ({F.range_label(d0, d1)}) yet. "
              f"Data runs from {first:%d %b %Y} to {anchor:%d %b %Y}; pick **Last complete day** or **Month to "
              "date** to see the latest.")
     d0, d1 = max(d0, first), min(d1, anchor)
 
-    types = (st.session_state.get("f_type") or []) if unit_filter else []
-    models = (st.session_state.get("f_model") or []) if unit_filter else []
-    units = (st.session_state.get("f_unit") or []) if unit_filter else []
-    if unit_filter:
-        extra += [f"{len(types)} type(s)" if types else "", f"{len(models)} model(s)" if models else "",
-                  f"{len(units)} unit(s)" if units else ""]
-    _actions(bar, user, [x for x in extra if x])
     stamp = _hourly_state(sorted(set(sel) & set(allowed)))
 
     def load(a: dt.date, b: dt.date) -> Loaded | None:
@@ -421,7 +425,7 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
     c = Ctx(user, allowed, sel, F.month_start(d1), pub, cur.versions, cur.ev, cur.st, cur.rit, cur.coal, cur.fuel,
             cur.receipt, d0, d1, months=cur.months, anchor=anchor, last_complete=last_complete, preset=preset,
             compare=cmp_on, prev=prev, prev_range=prev_rng, plan_hidden=bool(weeks) or len(shift) < 2,
-            unit_filtered=bool(types or models or units), hourly_days=_fill_days(cur.rit))
+            unit_filtered=bool(types or models or units), hourly_days=_fill_days(cur.rit), active=extra)
     coverage(c)
     return c
 
@@ -450,18 +454,16 @@ def _more_filters(options: pd.DataFrame | None) -> None:
         st.rerun()
 
 
-def _actions(bar, user, active: list[str] | None = None) -> None:
-    """Under the filter bar: which extra filters are on, a shareable link, reset."""
-    a, b, c = bar.columns([6, 1, 1], vertical_alignment="center")
-    a.caption(("Also filtered by: " + " · ".join(active)) if active else
-              "Filters are remembered for your account and kept in the page link.")
-    with b.popover("Share", icon=":material/link:", width="stretch"):
-        st.caption("Anyone with access to these sites sees the same view with this link.")
+def _actions(share, reset) -> None:
+    """Icon buttons at the end of the filter row: a shareable link, reset."""
+    with share.popover(":material/link:", width="stretch", help="Share this view"):
+        st.caption("Filters are remembered for your account and kept in the page link. Anyone with access to "
+                   "these sites sees the same view with this link.")
         base = (st.context.url or "").split("?")[0]
         q = urlencode(F.to_query({k: st.session_state.get(k) for k in (*F.FIELDS, "f_range")}), safe=",")
         st.code(f"{base}?{q}" if q else base, language=None, wrap_lines=True)
-    if c.button("Reset", key="flt_reset", icon=":material/restart_alt:", width="stretch",
-                help="Back to all sites, month to date"):
+    if reset.button(":material/restart_alt:", key="flt_reset", width="stretch",
+                    help="Reset filters: all sites, month to date"):
         for k in (*F.FIELDS, "f_range"):
             st.session_state.pop(k, None)
         st.session_state["_flt"] = {}
@@ -470,13 +472,13 @@ def _actions(bar, user, active: list[str] | None = None) -> None:
 
 
 def coal_estimate(c: Ctx) -> pd.DataFrame:
-    """CG trips filled in from approved Hourly production (trips × load, in t) for the site × dates without
-    weighbridge tickets: the provisional coal of those days. Ritase columns; empty when there is none."""
-    from core.hourly import FILL
+    """CG trips from Hourly production (trips × load, in t: approved shifts filling in, or the official ritase from
+    the cutover on) for the site × dates without weighbridge tickets: the provisional coal of those days. Ritase
+    columns; empty when there is none."""
     r = c.rit
     if r.empty or "source" not in r:
         return r.iloc[:0]
-    est = r[(r["material_group"] == "CG") & (r["source"] == FILL)]
+    est = r[(r["material_group"] == "CG") & r["source"].notna()]
     if len(c.coal) and len(est):        # per site × date: one site's tickets do not hide another site's day
         have = pd.MultiIndex.from_frame(c.coal[["site", "date"]])
         est = est[~pd.MultiIndex.from_frame(est[["site", "date"]]).isin(have)]
@@ -505,7 +507,7 @@ def coverage(c: Ctx) -> None:
     """One muted line above the page title: which sites and dates, how fresh, when approved."""
     approved = pd.to_datetime(c.versions["reviewed_at"]).max() if len(c.versions) else None
     parts = [html.escape(", ".join(c.sites)), f"<b>{F.range_label(c.date_from, c.date_to)}</b>",
-             F.PRESETS[c.preset].lower()]
+             F.PRESETS[c.preset].lower(), *[f"<b>{html.escape(x)}</b>" for x in c.active]]
     if c.anchor:
         fresh = f"data up to {c.anchor.day} {c.anchor:%b}"
         if c.last_complete and c.last_complete != c.anchor:

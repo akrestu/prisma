@@ -9,7 +9,6 @@ import streamlit as st
 from core import dash
 from core import prod_target as PT
 from core import theme as T
-from core.hourly import FILL
 from core.periods import (
     PERIOD_LABEL,
     PERIODS,
@@ -59,8 +58,10 @@ with st.spinner(f"Calculating {group} productivity ({PERIOD_LABEL[period].lower(
         st.stop()
 
     rit = with_week(rit)
-    # days filled in from Hourly production have trips but no Equipment Events (no Ready hours)
-    filled = rit["source"].eq(FILL) if "source" in rit else pd.Series(False, index=rit.index)
+    # trips from Hourly production on a site × date without Equipment Events have no Ready hours
+    has_ev = set(zip(ev["site"], ev["date"], strict=True)) if len(ev) else set()
+    filled = (rit["source"].notna() & pd.Series([k not in has_ev for k in zip(rit["site"], rit["date"], strict=True)],
+                                                index=rit.index)) if "source" in rit else pd.Series(False, index=rit.index)
     if period == "hourly":
         evb = split_hourly(ev)
         key = ["hour_slot"]

@@ -18,9 +18,10 @@ pv = dash.headline(c.prev)
 ob = c.rit.loc[c.rit["material_group"] == "OB", "volume"].sum() if len(c.rit) else 0
 est = dash.coal_estimate(c)      # coal of days without weighbridge tickets, from approved Hourly production
 coal = (c.coal["ton"].sum() if len(c.coal) else 0) + est["volume"].sum()
-# fuel ratio: only OB of the days with Production Data (days from Hourly production have no fuel yet)
-ob_pd = (c.rit.loc[(c.rit["material_group"] == "OB") & c.rit.get("source", pd.Series(index=c.rit.index)).isna(),
-                   "volume"].sum() if len(c.rit) else 0)
+# fuel ratio: OB of the site × dates that have fuel data only (days from Hourly production have no fuel yet)
+ob_rows = c.rit[c.rit["material_group"] == "OB"] if len(c.rit) else c.rit
+fueled = set(zip(c.fuel["site"], c.fuel["date"], strict=True)) if len(c.fuel) else set()
+ob_pd = ob_rows.loc[[k in fueled for k in zip(ob_rows["site"], ob_rows["date"], strict=True)], "volume"].sum()     if len(ob_rows) and fueled else 0
 fuel = c.fuel["liters"].sum() if len(c.fuel) else 0
 top_down = (c.ev[c.ev["category"] == "D"].groupby("reason_text")["hours"].sum().sort_values(ascending=False)
             if len(c.ev) else None)
@@ -42,9 +43,9 @@ dash.kpi(r2[0], "OB (BCM)", ob, plan["ob_plan"].sum(min_count=1), "n", prev=pv.g
 dash.kpi(r2[1], "Coal (t)", coal, plan["coal_plan"].sum(min_count=1), "n1", prev=pv.get("coal"), no_target=no_target)
 dash.kpi(r2[2], "Fuel (L)", fuel, None, "n", higher_better=False, prev=pv.get("fuel"))
 # ritase has no unit filter: fuel of some units over the OB of all units would not be a ratio
-r2[3].metric("Fuel ratio", f"{fmt_num(fuel / ob_pd, 2)} L/BCM" if ob_pd and not c.unit_filtered else "—",
+r2[3].metric("Fuel ratio", f"{fmt_num(fuel / ob_pd, 2)} L/BCM" if fuel and ob_pd and not c.unit_filtered else "—",
              help="Not shown while a Type, Model or Unit filter is on." if c.unit_filtered else
-             "Fuel over the OB of the days with Production Data" if c.hourly_days else None)
+             "Fuel over the OB of the sites and days that have fuel data")
 
 left, right = st.columns(2)
 with left:
@@ -84,7 +85,8 @@ obs = c.rit[c.rit["material_group"] == "OB"].groupby("site")["volume"].sum() if 
 cs = pd.concat([c.coal.groupby("site")["ton"].sum() if len(c.coal) else pd.Series(dtype=float),
                 est.groupby("site")["volume"].sum()]).groupby(level=0).sum()
 fs = c.fuel.groupby("site")["liters"].sum() if len(c.fuel) else pd.Series(dtype=float)
-b = b.reindex(b.index.union(obs.index).union(cs.index))   # a site with Hourly production only still gets a row
+# every selected site gets a row, also one with Hourly production only or no data in these dates
+b = b.reindex(b.index.union(obs.index).union(cs.index).union(pd.Index(c.sites)))
 rs = rs.reindex(b.index)
 tab = pd.DataFrame({"PA": b["PA"].map(fmt_pct), "UoA": b["UoA"].map(fmt_pct), "MA": b["MA"].map(fmt_pct),
                     "MTBS (hrs)": rs["MTBS"].map(lambda v: fmt_num(v, 1)),

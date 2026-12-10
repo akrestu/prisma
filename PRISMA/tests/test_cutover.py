@@ -81,7 +81,8 @@ def test_fill_keeps_the_cutover_rule():
     # before the cutover: approved shift fills 17 Sep; from it on every saved shift counts (as official_ritase)
     assert out.groupby("date")["volume"].sum().to_dict() == {dt.date(2026, 9, 17): 82, dt.date(2026, 9, 18): 410,
                                                              dt.date(2026, 9, 21): 82}
-    assert out.loc[out["date"] == dt.date(2026, 9, 21), "source"].isna().all()
+    assert out.loc[out["date"] == dt.date(2026, 9, 21), "source"].eq(H.CUTOVER).all()      # official, from hourly
+    assert out.loc[out["date"] == dt.date(2026, 9, 18), "source"].isna().all()               # Production Data
 
 
 def test_hourly_last_date_counts_approved_shifts(db_session):
@@ -96,3 +97,20 @@ def test_hourly_last_date_counts_approved_shifts(db_session):
     s.commit()
     assert repo.hourly_last_date(s, ["WBK-BAU"], None) == CUT
     assert repo.hourly_ritase(s, ["WBK-BAU"], CUT, CUT)["approved"].all()
+
+
+def test_coal_estimate_takes_hourly_cg_where_no_weighbridge():
+    from types import SimpleNamespace
+
+    from core import dash
+    rit = pd.DataFrame([
+        {"site": "WBK-BAU", "date": dt.date(2026, 11, 1), "material_group": "CG", "volume": 30.0, "source": H.CUTOVER},
+        {"site": "WBK-BAU", "date": dt.date(2026, 11, 2), "material_group": "CG", "volume": 20.0, "source": H.FILL},
+        {"site": "WBK-MAS", "date": dt.date(2026, 11, 1), "material_group": "CG", "volume": 10.0, "source": H.CUTOVER},
+        {"site": "WBK-BAU", "date": dt.date(2026, 10, 1), "material_group": "CG", "volume": 99.0, "source": None},
+        {"site": "WBK-BAU", "date": dt.date(2026, 11, 1), "material_group": "OB", "volume": 500.0, "source": H.CUTOVER}])
+    coal = pd.DataFrame([{"site": "WBK-MAS", "date": dt.date(2026, 11, 1), "ton": 12.0}])
+    est = dash.coal_estimate(SimpleNamespace(rit=rit, coal=coal))
+    # hourly CG of either kind counts; weighbridge wins for its site × date; Production Data ritase is not an estimate
+    assert est.groupby(["site", "date"])["volume"].sum().to_dict() == {
+        ("WBK-BAU", dt.date(2026, 11, 1)): 30.0, ("WBK-BAU", dt.date(2026, 11, 2)): 20.0}
