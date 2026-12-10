@@ -518,4 +518,4 @@ def test_setup_checklist_shows_what_a_site_still_needs(world):
     assert SU.status("WBK-BAU")["hourly_setup"] and not SU.status("WBK-MAS")["hourly_setup"]
     at = run_path("pages/admin/operators.py", load_user(world, "sm"))
     assert not at.exception, [e.value for e in at.exception]
-    assert any("still to fill" in x.value for x in at.markdown)            # the checklist under the site choice
+    assert any("to fill" in x.value for x in at.markdown)            # the checklist under the site choice

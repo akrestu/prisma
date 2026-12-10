@@ -14,12 +14,15 @@ SHARED = "_setup_site"        # not a widget key: Streamlit drops widget state w
 
 # what a site needs before Hourly production and the dashboards work fully, in the order it is usually set up
 ITEMS = [  # (page key, label, page file)
-    ("targets_plan", "Plan & targets this month", "pages/admin/targets_plan.py"),
-    ("hourly_targets", "Productivity targets", "pages/admin/hourly_targets.py"),
+    ("targets_plan", "Plan & targets", "pages/admin/targets_plan.py"),
+    ("hourly_targets", "Productivity", "pages/admin/hourly_targets.py"),
     ("hourly_setup", "Load factors", "pages/admin/hourly_setup.py"),
     ("haul_routes", "PIT & disposals", "pages/admin/pit_disposal.py"),
     ("operators", "Operators", "pages/admin/operators.py"),
 ]
+
+HELP = {"targets_plan": "OB and coal plan and the KPI targets of this month",
+        "hourly_targets": "Target per hour of the excavator models"}
 
 
 def site_picker(container, sites: list[str], key: str, label: str = "Site") -> str:
@@ -52,21 +55,23 @@ def checklist(site: str, user, here: str) -> None:
     """One line under the site choice: each setup item of the site, done or still to fill, linking to its page."""
     done = status(site)
     todo = [k for k, *_ in ITEMS if not done[k]]
-    head = (f":green[:material/check_circle: **{site} is fully set up.**]" if not todo else
-            f":orange[:material/pending: **{site}: {len(todo)} of {len(ITEMS)} still to fill**]")
-    cols = st.columns([1.5] + [1] * len(ITEMS), vertical_alignment="center")
+    head = (f":green[:material/check_circle: **{site} set up**]" if not todo else
+            f":orange[:material/pending: **{site}: {len(todo)} of {len(ITEMS)} to fill**]")
+    # widths follow the label lengths, so no label wraps onto a second line
+    cols = st.columns([1.6, 1.15, 1.05, 1.1, 1.2, 1.0], gap="small", vertical_alignment="center")
     cols[0].markdown(head)
     for col, (key, label, path) in zip(cols[1:], ITEMS, strict=True):
         icon = ":material/check_circle:" if done[key] else ":material/radio_button_unchecked:"
-        if key != here and can_open(user, key) and _link(col, path, label, icon):
+        tip = HELP.get(key)
+        if key != here and can_open(user, key) and _link(col, path, label, icon, tip):
             continue
         col.markdown(f"{icon} {'**' + label + '**' if key == here else label}")
 
 
-def _link(col, path: str, label: str, icon: str) -> bool:
+def _link(col, path: str, label: str, icon: str, tip: str | None = None) -> bool:
     """A link to the page; False when the page is not in the navigation (a page run on its own, as in tests)."""
     try:
-        col.page_link(path, label=label, icon=icon)
+        col.page_link(path, label=label, icon=icon, help=tip)
     except Exception:
         return False
     return True
