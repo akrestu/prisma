@@ -506,3 +506,16 @@ def test_shift_approval_page_shows_submitted_shift_and_marks_changed_lines(world
     assert [t.label for t in at.tabs] == ["Submitted shifts (1)", "Change requests (1)"]
     assert any("WBK-BAU" in x.value and "DS" in x.value for x in at.markdown)
     assert any("1 changed, new or removed" in e.label for e in at.expander)
+
+
+def test_setup_checklist_shows_what_a_site_still_needs(world):
+    from core import setup as SU
+    before = SU.status("WBK-BAU")
+    assert not before["hourly_setup"]
+    world.add(m.LoadFactor(site="WBK-BAU", material="OB - FreeDig", material_group="OB", hauler_model="777E",
+                           muatan=41))
+    world.commit()
+    assert SU.status("WBK-BAU")["hourly_setup"] and not SU.status("WBK-MAS")["hourly_setup"]
+    at = run_path("pages/admin/operators.py", load_user(world, "sm"))
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("still to fill" in x.value for x in at.markdown)            # the checklist under the site choice

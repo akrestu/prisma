@@ -6,6 +6,7 @@ import logging
 import pandas as pd
 import streamlit as st
 
+from core import setup as SU
 from core.config import UNMAPPED
 from core.ingest import audit
 from core.io import read_workbook, text
@@ -21,7 +22,7 @@ HEADERS = {"nrp": "nrp", "nik": "nrp", "name": "name", "nama": "name", "nama ope
 user = require("operators")
 sites = [x for x in sites_for(user) if x != UNMAPPED]
 st.title("Operators")
-st.caption("One row per operator. The NRP is the key used by Hourly Production input and, later, by operator KPIs.")
+st.caption("The operators of each site, picked by NRP in Input hourly production.")
 if not sites:
     st.info("No site access.")
     st.stop()
@@ -29,7 +30,9 @@ msg = st.session_state.pop("op_msg", None)
 if msg:
     st.success(msg)
 
-site = st.selectbox("Site", sites, key="op_site")
+_pc, _ = st.columns([1, 3])
+site = SU.site_picker(_pc, sites, "op_site")
+SU.checklist(site, user, "operators")
 with session_scope() as s:
     cur = repo.operators(s, site, active_only=False)
 

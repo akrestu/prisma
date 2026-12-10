@@ -9,6 +9,7 @@ import streamlit as st
 from core import hourly as H
 from core import hourly_targets as HT
 from core import prod_target as PT
+from core import setup as SU
 from core.config import UNMAPPED, today_wib
 from core.ingest import audit
 from core.ui import refresh, require, sites_for
@@ -19,8 +20,8 @@ from db.engine import session_scope
 user = require("hourly_targets")
 sites = [x for x in sites_for(user) if x != UNMAPPED]
 st.title("Productivity targets")
-st.caption("Target per hour of each excavator and hauler model of a site, with overrides for single excavators. "
-           "Used by Hourly Production (input, TV) and by Loader & hauler productivity.")
+st.caption("Target per hour of each excavator and hauler model of a site, used by Hourly production and Loader & "
+           "hauler productivity.")
 if not sites:
     st.info("No site access.")
     st.stop()
@@ -30,7 +31,7 @@ if msg:
     st.success(msg)
 
 a, b = st.columns([1, 2])
-site = a.selectbox("Site", sites, key="ht_site")
+site = SU.site_picker(a, sites, "ht_site")
 with session_scope() as s:
     models = repo.hourly_model_targets(s, site)
     over = repo.loader_targets(s, site)
@@ -44,6 +45,7 @@ hauler_models = sorted(site_units.loc[H.is_hauler(site_units), "model"].dropna()
 
 b.caption("The internal target (WBK) counts first; the client target (BAU) is used only where the internal one is "
           "empty.")
+SU.checklist(site, user, "hourly_targets")
 
 
 def save(models_df=None, overrides_df=None, action="hourly_targets", note="", haulers_df=None) -> None:

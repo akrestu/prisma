@@ -8,6 +8,7 @@ import streamlit as st
 
 from core import hourly as H
 from core import load_factors as LF
+from core import setup as SU
 from core.config import UNMAPPED, today_wib
 from core.ingest import audit
 from core.ui import refresh, require, sites_for
@@ -21,8 +22,7 @@ COLS = ["material", "material_group", "hauler_model", "muatan"]
 user = require("hourly_setup")
 sites = [x for x in sites_for(user) if x != UNMAPPED]
 st.title("Load factors")
-st.caption("Load per trip for each material × truck model: Hourly Production multiplies trips by it to get volume "
-           "(BCM for OB, ton for coal). Targets per hour are set in Hourly targets.")
+st.caption("Load per trip for each material and truck model: trips × load = volume (BCM for OB, t for coal).")
 if not sites:
     st.info("No site access.")
     st.stop()
@@ -30,7 +30,9 @@ if not sites:
 msg = st.session_state.pop("hs_msg", None)
 if msg:
     st.success(msg)
-site = st.selectbox("Site", sites, key="hs_site")
+_pc, _ = st.columns([1, 3])
+site = SU.site_picker(_pc, sites, "hs_site")
+SU.checklist(site, user, "hourly_setup")
 with session_scope() as s:
     lf = repo.load_factors(s, site)
     units = repo.population_for(s, today_wib())

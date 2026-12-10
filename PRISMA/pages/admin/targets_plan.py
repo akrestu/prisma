@@ -7,6 +7,7 @@ import streamlit as st
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from core import setup as SU
 from core.config import UNMAPPED, today_wib
 from core.ingest import audit
 from core.targets import METRICS, import_targets
@@ -22,12 +23,14 @@ EXTRA = ("sr", "distance")  # production targets used by the hourly screen (not 
 user = require("targets_plan")
 sites = [x for x in sites_for(user) if x != UNMAPPED]
 st.title("Plan & KPI targets")
-st.caption("Monthly availability & reliability targets and the OB & coal production plan per site. Productivity per "
-           "equipment model is in Setup → Productivity targets.")
+st.caption("Monthly availability and reliability targets, and the OB and coal plan, per site.")
 if not sites:
     st.info("No sites yet.")
     st.stop()
 
+_pc, _ = st.columns([1, 3])
+site = SU.site_picker(_pc, sites, "tgt_site")
+SU.checklist(site, user, "targets_plan")
 tab_t, tab_p = st.tabs(["Availability & reliability", "Production plan"])
 
 with tab_t:
@@ -44,9 +47,8 @@ with tab_t:
             except ValueError as e:
                 st.error(str(e))
 
-    a, b = st.columns(2)
-    site = a.selectbox("Site", sites, key="tgt_site")
-    year = b.number_input("Year", 2018, 2100, today_wib().year, key="tgt_year")
+    a, _ = st.columns([1, 3])
+    year = a.number_input("Year", 2018, 2100, today_wib().year, key="tgt_year")
     with session_scope() as s:
         cur = repo.frame(s, select(m.Target.month, *[getattr(m.Target, c) for c in (*METRICS, *EXTRA)])
                          .where(m.Target.site == site, m.Target.year == year))
@@ -89,9 +91,9 @@ with tab_p:
     import calendar
     if msg := st.session_state.pop("plan_msg", None):
         st.success(msg)
-    a, b = st.columns(2)
-    site_p = a.selectbox("Site", sites, key="plan_site")
-    year_p = int(b.number_input("Year", 2018, 2100, today_wib().year, key="plan_year"))
+    site_p = site
+    a, _ = st.columns([1, 3])
+    year_p = int(a.number_input("Year", 2018, 2100, today_wib().year, key="plan_year"))
     with session_scope() as s:
         rows = repo.frame(s, select(m.PlanProduction.month, m.PlanProduction.ob_bcm, m.PlanProduction.coal_ton)
                           .where(m.PlanProduction.site == site_p, m.PlanProduction.year == year_p,
