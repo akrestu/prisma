@@ -61,8 +61,8 @@ def test_render_has_both_tables_and_current_hour(db_session):
     _seed(db_session)
     d = hourly_tv.build(db_session, "WBK-BAU", dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB))
     html = render(d, now=dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB))
-    assert "Overburden" in html and "Coal" in html and "Running fleet" in html and "11-12" in html
-    assert "class='now'" in html and "DANIEL PURBA" in html
+    assert "Overburden" in html and "Coal" in html and "running fleet" in html and "11–12" in html
+    assert "<th class='now'>" in html and "DANIEL PURBA" in html
     assert html.lower().count("<script") == 1 and "--ef" in html          # only the shrink-to-fit script
 
 
@@ -71,7 +71,7 @@ def test_render_shows_loader_operator_and_light_theme(db_session):
     d = hourly_tv.build(db_session, "WBK-BAU", dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB))
     ops = [o for df in d.fleets.values() if len(df) for o in df["operator"] if o]
     dark, light = (render(d, theme=k) for k in ("dark", "light"))
-    assert "<th class='l'>Operator</th>" in dark and all(o in dark for o in ops)
+    assert "<th class='l'>Loader · operator</th>" in dark and all(o in dark for o in ops)
     assert "#F7F6F2" in light and "#F7F6F2" not in dark and " light\"" in light
     assert render(d, theme="nope") == render(d, theme="dark") or "#F7F6F2" not in render(d, theme="nope")
 
@@ -100,7 +100,7 @@ def test_tv_shows_shift_boss_and_loader_operator_names(db_session):
     s.commit()
     html = render(hourly_tv.build(s, "WBK-BAU", dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB)))
     assert "Shift boss <b>Andi Shiftboss</b>" in html
-    assert "Budi Santoso" in html and ">Operator<" in html                # shared with the loader operators
+    assert "Budi Santoso" in html and "Loader · operator<" in html     # shared with the loader operators
 
 
 def test_tv_lists_hauler_ids_per_fleet_and_hides_nan_boss(db_session):
@@ -134,7 +134,7 @@ def test_remarks_show_in_their_hour_and_in_the_list(db_session):
     assert d.events["hours"].tolist() == ["07-08", "09-10"]
     html = render(d, now=dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB))
     assert "class='rk'" not in html and "class='rc" not in html         # no badge row or badges any more
-    assert "<i class='dot delay'></i></td>" in html and "<i class='dot down'></i></td>" in html   # a dot in the hour
+    assert html.count(" bd'>") == 2 and "<span class='it bd'>" in html   # the breakdown hour has a red edge
     assert ">NOW<" not in html                                          # 09-10 is past
     assert "<b>Rain</b>" in html and "WHT026" in html and "— ban" in html
     ev = html.index("class=\"ev\"")                                     # full text under the fleet's table
@@ -156,7 +156,7 @@ def test_every_remark_is_shown_in_full(db_session):
     d = hourly_tv.build(s, "WBK-BAU", dt.datetime(2026, 9, 26, 14, 40, tzinfo=WIB))
     html = render(d, now=dt.datetime(2026, 9, 26, 14, 40, tzinfo=WIB))
     assert all(t.strip() in html for t in notes)                    # nothing dropped or cut
-    assert html.count("class='fl'") == 3 and "target met" in html     # one remark block per excavator
+    assert html.count("class='fl'") == 3 and "Capai target" in html     # one remark block per excavator
 
 
 def test_remarks_go_under_their_own_board(db_session):
@@ -169,7 +169,7 @@ def test_remarks_go_under_their_own_board(db_session):
     s.commit()
     d = hourly_tv.build(s, "WBK-BAU", dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB))
     html = render(d, now=dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB))
-    ob_total, cg_title, cg_total = html.index("Total BCM"), html.index("<h3>Coal</h3>"), html.index("Total t")
+    ob_total, cg_title, cg_total = html.index("Total BCM"), html.index("<h3>Coal</h3>"), html.index("Total ton")
     assert ob_total < html.index("catatan OB") < cg_title < cg_total < html.index("catatan coal")
 
 
@@ -188,4 +188,4 @@ def test_day_and_mtd_against_full_daily_plan_and_outlook_coloured_by_pace(db_ses
     assert t_m == pytest.approx(300_000) and done == pytest.approx((300_000 - left) / 300_000)
     assert d.month_pace["OB"] == pytest.approx(d.month_runrate["OB"] / 300_000)
     html = render(d, now=dt.datetime(2026, 9, 26, 11, 40, tzinfo=WIB))
-    assert " so far</div>" not in html and "</b> done of 300,000</div>" in html and "<small>to go</small>" in html
+    assert f">{done * 100:.0f}%</div><div class=\"s\">sisa {left:,.0f}</div>" in html
