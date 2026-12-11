@@ -17,12 +17,13 @@ ROLE_LABEL = {ADMIN: "Admin", SITE_MANAGER: "Site Manager", DATA_OFFICER: "Data 
 
 # halaman → role yang boleh membuka
 PAGE_ROLES: dict[str, set[str]] = {
-    "home": {ADMIN, SITE_MANAGER, DATA_OFFICER, VIEWER},
+    # Analysis (Data quality, Data explorer, Data status): not for the data officer, whose work is input & upload
+    "home": {ADMIN, SITE_MANAGER, VIEWER},
     "upload": {ADMIN, DATA_OFFICER, SITE_MANAGER},  # import: Admin/Data Officer; template & export: + SM
     "approval": {ADMIN, SITE_MANAGER},
     "shift_approval": {ADMIN, SITE_MANAGER},
     "upload_history": {ADMIN, SITE_MANAGER, DATA_OFFICER},
-    "data_explorer": {ADMIN, SITE_MANAGER, DATA_OFFICER, VIEWER},
+    "data_explorer": {ADMIN, SITE_MANAGER, VIEWER},
     "unit_population": {ADMIN, DATA_OFFICER},
     "hourly_input": {ADMIN, SITE_MANAGER, DATA_OFFICER},
     "hourly_setup": {ADMIN, SITE_MANAGER},
@@ -36,7 +37,8 @@ PAGE_ROLES: dict[str, set[str]] = {
     # dashboard: semua role login
     **{k: {ADMIN, SITE_MANAGER, DATA_OFFICER, VIEWER} for k in (
         "overview", "hourly", "pa_ua", "time_distribution", "reliability", "production_ob", "coal_getting", "loader_fleet",
-        "fuel", "data_quality")},
+        "fuel")},
+    "data_quality": {ADMIN, SITE_MANAGER, VIEWER},
     # admin
     "users_roles": {ADMIN},
     "targets_plan": {ADMIN, SITE_MANAGER},
