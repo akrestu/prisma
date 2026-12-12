@@ -378,6 +378,8 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
     if unit_filter:
         options = _unit_options(_version_key(mine[mine["month"].isin(F.months_between(d0, d1))]), tuple(allowed), d0, d1)
     weeks = st.session_state.get("f_week") or []
+    if set(weeks) >= set(WEEK_OPTS):        # every week = the whole month: no Week filter
+        weeks = []
     shift = st.session_state.get("f_shift") or ["DS", "NS"]
     types = (st.session_state.get("f_type") or []) if unit_filter else []
     models = (st.session_state.get("f_model") or []) if unit_filter else []
@@ -433,16 +435,22 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
     return c
 
 
+WEEK_OPTS = ["Week 1", "Week 2", "Week 3", "Week 4"]
+
+
 @st.fragment
 def _more_filters(options: pd.DataFrame | None) -> None:
     """The filters in "More". Each choice reruns only this block (Type narrows Model, Model narrows Unit); the page
     recalculates once, on Apply."""
-    week_opts = ["Week 1", "Week 2", "Week 3", "Week 4"]
-    _valid("f_week", week_opts)
-    st.multiselect("Week of month", week_opts, key="f_week", help="1–7, 8–14, 15–21, 22–end of each month in the period")
+    _valid("f_week", WEEK_OPTS)
+    st.multiselect("Week of month", WEEK_OPTS, key="f_week", help="1–7, 8–14, 15–21, 22–end of each month in the "
+                   "period. All four weeks, or none, means the whole month.")
     _valid("f_shift", ["DS", "NS"])
     st.segmented_control("Shift", ["DS", "NS"], selection_mode="multi", key="f_shift")
-    if options is not None:
+    if options is not None and options.empty:
+        st.caption(":material/info: Type, model and unit filters need equipment data (Production Data) in the "
+                   "period; there is none for these dates yet. Pick a longer period to use them.")
+    elif options is not None:
         type_opts = options["type"].dropna().unique()
         _valid("f_type", type_opts)
         types = st.multiselect("Type", sorted(type_opts), key="f_type")
