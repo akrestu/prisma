@@ -123,13 +123,46 @@ def _freshness(key: tuple, allowed: tuple) -> tuple:
     return ev["date"].max(), comp[comp].index.max() if comp.any() else None
 
 
-@st.cache_data(ttl=3600, max_entries=60, show_spinner=False)
-def _unit_options(key: tuple, allowed: tuple, d0: dt.date, d1: dt.date) -> pd.DataFrame:
-    """Type × model × unit combinations in the period: the options of the unit filters."""
+@st.cache_data(ttl=3600, max_entries=4, show_spinner=False)
+def _unit_types() -> dict:
+    """unit_id → type from the newest Unit Population version that lists the unit (types of Hourly Production units)."""
+    with session_scope() as s:
+        u = repo.population_all_units(s)
+    if u.empty:
+        return {}
+    u = u.dropna(subset=["unit_id", "type"]).sort_values("version_id")
+    return dict(zip(u["unit_id"].astype(str), u["type"].astype(str), strict=True))
+
+
+def _rit_side(rit: pd.DataFrame, role: str, types: dict) -> pd.DataFrame:
+    """The loaders or haulers of ritase rows as (type, model, unit_id), aligned to the ritase index."""
+    unit = rit[role].astype("string")
+    typ = unit.map(types).fillna(role.capitalize())     # not in the unit population: Loader / Hauler
+    return pd.DataFrame({"type": typ, "model": rit[f"{role}_model"].astype("string"), "unit_id": unit})
+
+
+@st.cache_data(ttl=600, max_entries=60, show_spinner=False)
+def _unit_options(key: tuple, allowed: tuple, d0: dt.date, d1: dt.date, stamp: str = "",
+                  fill: tuple = ()) -> pd.DataFrame:
+    """Type × model × unit combinations in the period: the options of the unit filters. Units of Production Data
+    events, plus the loaders and haulers of the ritase (Hourly Production included), so a period with only Hourly
+    Production still has units to pick. `stamp` changes with every Hourly Production save."""
+    cols = ["type", "model", "unit_id"]
+    parts = []
     ev = scope_filter(combine("events", _key_frame(key)), list(allowed))
-    ev = ev[(ev["date"] >= d0) & (ev["date"] <= d1)] if len(ev) else ev
-    return ev[["type", "model", "unit_id"]].drop_duplicates() if len(ev) else pd.DataFrame(
-        columns=["type", "model", "unit_id"])
+    if len(ev):
+        parts.append(ev.loc[(ev["date"] >= d0) & (ev["date"] <= d1), cols])
+    rit = ritase(_key_frame(key), list(allowed), (fill, d0, d1) if fill else None)
+    if len(rit):
+        rit = rit[(rit["date"] >= d0) & (rit["date"] <= d1)]
+        types = _unit_types()
+        parts += [_rit_side(rit, role, types) for role in ("loader", "hauler") if role in rit]
+    if not parts:
+        return pd.DataFrame(columns=cols)
+    out = pd.concat(parts, ignore_index=True).dropna(subset=["unit_id"])
+    # one text type per column: mixed values (a numeric model next to a text one) cannot be sorted
+    out = out.astype("string").fillna("—") if len(out) else out
+    return out.drop_duplicates().reset_index(drop=True)
 
 
 @st.cache_resource(ttl=600, max_entries=8, show_spinner=False)
@@ -168,10 +201,29 @@ def _load(key: tuple, allowed_sites: tuple, a: dt.date, b: dt.date, weeks: tuple
             df = df[df[col].isin(units)]
         return df
 
+    def by_unit_rit(df):
+        """Ritase lines whose loader or hauler matches the Type, Model and Unit filters."""
+        if df.empty or not (types or models or units):
+            return df
+        tmap, keep = _unit_types(), pd.Series(False, index=df.index)
+        for role in ("loader", "hauler"):
+            if role not in df:
+                continue
+            u = _rit_side(df, role, tmap).fillna("—")
+            ok = pd.Series(True, index=df.index)
+            if types:
+                ok &= u["type"].isin(types)
+            if models:
+                ok &= u["model"].isin(models)
+            if units:
+                ok &= u["unit_id"].isin(units)
+            keep |= ok
+        return df[keep]
+
     # a stoppage belongs to the day and shift it started in, so MTBS/MTTR follow the same filters as the hours
     return (by_unit(by_date(ev)),
             by_unit(by_date(scope_filter(combine("stoppages", versions), allowed), "start_date", "start_shift")),
-            by_date(rit),
+            by_unit_rit(by_date(rit)),
             by_date(scope_filter(combine("coal", versions), allowed)),
             by_unit(by_date(scope_filter(combine("fuel", versions), allowed))),
             by_date(scope_filter(combine("receipt", versions), allowed), shift_col="-"))  # deliveries: no shift
@@ -219,7 +271,7 @@ class Ctx:
     prev: object = None                    # Loaded data of the previous period (compare on and data exists)
     prev_range: tuple | None = None
     plan_hidden: bool = False              # Shift or Week filter on: the plan covers whole days of the whole period
-    unit_filtered: bool = False            # Type, Model or Unit filter on: fuel follows it, ritase does not
+    unit_filtered: bool = False            # Type, Model or Unit filter on: fuel and ritase (by loader or hauler) follow it
     hourly_days: list = field(default_factory=list)
     active: list = field(default_factory=list)       # extra filters that are on (Week, shift, type, model, unit)   # dates whose ritase comes from approved Hourly Production
 
@@ -376,7 +428,8 @@ def context(page: str, unit_filter: bool = True, title: str | None = None, hourl
 
     options = None
     if unit_filter:
-        options = _unit_options(_version_key(mine[mine["month"].isin(F.months_between(d0, d1))]), tuple(allowed), d0, d1)
+        options = _unit_options(_version_key(mine[mine["month"].isin(F.months_between(d0, d1))]), tuple(allowed), d0, d1,
+                                _hourly_state(sorted(set(sel) & set(allowed))), fill_sites)
     weeks = st.session_state.get("f_week") or []
     if set(weeks) >= set(WEEK_OPTS):        # every week = the whole month: no Week filter
         weeks = []
@@ -448,19 +501,19 @@ def _more_filters(options: pd.DataFrame | None) -> None:
     _valid("f_shift", ["DS", "NS"])
     st.segmented_control("Shift", ["DS", "NS"], selection_mode="multi", key="f_shift")
     if options is not None and options.empty:
-        st.caption(":material/info: Type, model and unit filters need equipment data (Production Data) in the "
-                   "period; there is none for these dates yet. Pick a longer period to use them.")
+        st.caption(":material/info: No units in these dates yet: no Production Data events and no Hourly "
+                   "production lines. Pick a longer period to filter by unit.")
     elif options is not None:
         type_opts = options["type"].dropna().unique()
         _valid("f_type", type_opts)
-        types = st.multiselect("Type", sorted(type_opts), key="f_type")
+        types = st.multiselect("Type", sorted(type_opts, key=str), key="f_type")
         e2 = options[options["type"].isin(types)] if types else options
         model_opts = e2["model"].dropna().unique()
         _valid("f_model", model_opts)
-        models = st.multiselect("Model", sorted(model_opts), key="f_model")
+        models = st.multiselect("Model", sorted(model_opts, key=str), key="f_model")
         e3 = e2[e2["model"].isin(models)] if models else e2
         _valid("f_unit", e3["unit_id"].unique())
-        st.multiselect("Unit ID", sorted(e3["unit_id"].unique()), key="f_unit")
+        st.multiselect("Unit ID", sorted(e3["unit_id"].unique(), key=str), key="f_unit")
     if st.button("Apply", key="flt_apply", type="primary", icon=":material/check:", width="stretch"):
         st.rerun()
 
